@@ -22,9 +22,11 @@ import java.io.File
  * the context window, and streams the local reply token by token into the UI.
  * Since v1.2 ("Jarvis mode") a saved Groq key is tried first: Groq answers
  * in seconds, and any Groq failure falls back silently to the on-device
- * Gemma brain. The local brain is slow on this phone (a few seconds per
- * reply) — that is an honest limit, and it only affects chat answers:
- * voice commands never wait on the brain (see CommandEngine).
+ * Gemma brain. Since v1.5.0 a saved Gemini key is tried second (Groq, then
+ * Gemini, then on-device) — the Termux Jarvis brain, merged in. The local
+ * brain is slow on this phone (a few seconds per reply) — that is an
+ * honest limit, and it only affects chat answers: voice commands never
+ * wait on the brain (see CommandEngine).
  *
  * Since v1.3 the local brain is loaded LAZILY: with a Groq key saved it
  * is not loaded when chat opens — loading the 2.8 GB model on every open
@@ -39,6 +41,7 @@ class ChatRepository(
     private val chatDao: ChatDao,
     private val bridge: LlamaBridge,
     private val groqClient: GroqClient,
+    private val geminiClient: GeminiClient,
     private val secureStore: SecureStore,
     private val commandEngineProvider: (() -> CommandEngine?)? = null
 ) {
@@ -63,6 +66,26 @@ class ChatRepository(
     /** True when a Groq key is saved — chat can then run without the local brain loaded. */
     fun hasGroqKey(): Boolean = groqClient.hasKey()
 
+    /** True when a Gemini key is saved (v1.5.0) — same, for the second cloud brain. */
+    fun hasGeminiKey(): Boolean = geminiClient.hasKey()
+
+    /**
+     * v1.5.0: one cloud question, Groq first, then Gemini. Returns the
+     * reply text, or null when neither cloud brain answered (no key,
+     * offline, timeout, 429, bad response). The caller falls back to
+     * the on-device brain. Shared by typed chat, the voice command
+     * engine and screen summaries so all three try the same brains in
+     * the same order. Groq is tried exactly as before — Gemini only
+     * runs when Groq returns null.
+     */
+    suspend fun askCloudBrain(messages: List<Message>): String? {
+        val groqReply = groqClient.chat(messages)
+        if (!groqReply.isNullOrBlank()) return groqReply.trim()
+        val geminiReply = geminiClient.chat(messages)
+        if (!geminiReply.isNullOrBlank()) return geminiReply.trim()
+        return null
+    }
+
     /**
      * Loads the local brain on demand (lazy). True when it is ready.
      * Called only when Groq failed or no key is saved — the 2.8 GB model
@@ -85,11 +108,12 @@ class ChatRepository(
      * Sends a user message and gets the brain's reply. Returns false if no
      * brain is available (no Groq key and the local brain not loaded).
      *
-     * Jarvis mode (v1.2): when a Groq key is saved, Groq answers first —
-     * seconds instead of the local model's slow generation. Any Groq
-     * failure (offline, timeout, 429) falls back silently to the local
-     * Gemma brain. Without a key, the local brain is used exactly as
-     * before. The local reply still streams token by token.
+     * Jarvis mode (v1.2, v1.5.0): when a cloud key is saved, the cloud
+     * answers first — Groq, then Gemini — seconds instead of the local
+     * model's slow generation. Any cloud failure (offline, timeout, 429)
+     * falls back silently to the local Gemma brain. Without a key, the
+     * local brain is used exactly as before. The local reply still
+     * streams token by token.
      */
     suspend fun send(userText: String): Boolean {
         val trimmed = userText.trim()
@@ -125,20 +149,21 @@ class ChatRepository(
             return true
         }
 
-        if (!groqClient.hasKey() && !bridge.isLoaded()) return false
+        if (!groqClient.hasKey() && !geminiClient.hasKey() && !bridge.isLoaded()) return false
 
         _isReplying.value = true
         // Show an empty assistant bubble immediately so the UI feels alive.
         _messages.value = _messages.value + Message("assistant", "")
 
-        // Jarvis mode: try Groq first. A null reply means "fall back".
-        val groqReply = groqClient.chat(buildHistory(trimmed, SystemPrompt.JARVIS_TEXT))
-        if (groqReply != null) {
-            val finalText = groqReply.trim()
+        // Jarvis mode: try the cloud brains first (Groq, then Gemini).
+        // A null reply means "fall back".
+        val cloudReply = askCloudBrain(buildHistory(trimmed, SystemPrompt.JARVIS_TEXT))
+        if (cloudReply != null) {
+            val finalText = cloudReply.trim()
             if (finalText.isNotEmpty()) {
                 // Drop the empty bubble only if it is still the last
                 // message — the Room collector may have re-synced the list
-                // from the database while Groq was answering.
+                // from the database while the cloud was answering.
                 val current = _messages.value
                 val withoutBubble = if (current.isNotEmpty() && current.last().role == "assistant") {
                     current.dropLast(1)
@@ -152,13 +177,13 @@ class ChatRepository(
                 _isReplying.value = false
                 return true
             }
-            // Groq answered blank: fall through to the local brain.
+            // Cloud answered blank: fall through to the local brain.
         }
 
         if (!ensureLocalLoaded()) {
-            // Groq failed (or answered blank) and the local brain could
-            // not be loaded either: say so plainly instead of leaving a
-            // blank bubble.
+            // Both cloud brains failed (or answered blank) and the local
+            // brain could not be loaded either: say so plainly instead
+            // of leaving a blank bubble.
             val notice = "Network ledu, on-device brain kuda ready ga ledu — " +
                 "konchem aagi malli try cheyyandi, Guruvu garu."
             val current = _messages.value

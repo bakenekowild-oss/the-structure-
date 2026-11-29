@@ -48,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.heygobi.app.HeyGobiApp
 import com.heygobi.app.R
+import com.heygobi.app.brain.GeminiClient
 import com.heygobi.app.brain.GroqClient
 import com.heygobi.app.data.CommandLogEntity
 import com.heygobi.app.notifications.GobiNotificationListenerService
@@ -92,6 +93,10 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
     var groqKey by remember { mutableStateOf(app.groqClient.savedKey() ?: "") }
     var groqOn by remember { mutableStateOf(app.groqClient.hasKey()) }
     var groqMessage by remember { mutableStateOf("") }
+    // v1.5.0: Gemini, the second cloud brain (merged from the Termux Jarvis).
+    var geminiKey by remember { mutableStateOf(app.geminiClient.savedKey() ?: "") }
+    var geminiOn by remember { mutableStateOf(app.geminiClient.hasKey()) }
+    var geminiMessage by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         recent = app.database.commandLogDao().getRecent(15)
@@ -248,6 +253,79 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Gemini brain (Google AI Studio key)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Second cloud brain, from the Termux Jarvis. Free key from " +
+                        "Google AI Studio (aistudio.google.com) — stays on your phone, " +
+                        "sent only to generativelanguage.googleapis.com. Leave empty " +
+                        "to skip it. Order is always Groq first, then Gemini, then " +
+                        "the on-device brain.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        if (geminiOn) {
+                            "On — used when Groq has no key or does not answer."
+                        } else {
+                            "Off — Groq (if set) answers, else the on-device brain."
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    OutlinedTextField(
+                        value = geminiKey,
+                        onValueChange = { geminiKey = it; geminiMessage = "" },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("AIza…") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation()
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(onClick = {
+                            app.geminiClient.saveKey(geminiKey)
+                            geminiOn = app.geminiClient.hasKey()
+                            geminiMessage = if (geminiOn) {
+                                "Saved — Gemini is the second brain."
+                            } else {
+                                "Key removed — Gemini is off."
+                            }
+                        }) { Text("Save key") }
+                        OutlinedButton(onClick = {
+                            val keyToTest = geminiKey.ifBlank { app.geminiClient.savedKey() ?: "" }
+                            geminiMessage = "Testing…"
+                            scope.launch {
+                                geminiMessage = when (app.geminiClient.test(keyToTest)) {
+                                    GeminiClient.TestResult.OK -> "Key works — Gemini is ready."
+                                    GeminiClient.TestResult.NO_KEY -> "Paste a key first."
+                                    GeminiClient.TestResult.NO_NETWORK -> "No network right now."
+                                    GeminiClient.TestResult.BAD_KEY -> "Key not accepted — check the key at aistudio.google.com."
+                                    GeminiClient.TestResult.FAILED -> "Gemini did not answer — try again later."
+                                }
+                            }
+                        }) { Text("Test") }
+                        TextButton(onClick = {
+                            app.geminiClient.clearKey()
+                            geminiKey = ""
+                            geminiOn = false
+                            geminiMessage = "Key removed — Gemini is off."
+                        }) { Text("Clear") }
+                    }
+                    if (geminiMessage.isNotEmpty()) {
+                        Text(geminiMessage, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Voice-lock strictness", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "How close a voice must match yours to wake the phone. " +
@@ -386,9 +464,24 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("About & honest limits", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "The Structure v1.4.4 — on-device brain, with optional Groq cloud brain " +
-                        "(Jarvis mode). No accounts, no subscriptions, never expires. " +
+                        "The Structure v1.6.0 — on-device brain, with two optional cloud brains " +
+                        "(Groq first, then Gemini — Jarvis mode). No accounts, no subscriptions, never expires. " +
                         "Brain: Gemma 3 4B Abliterated v2 (Q5_K_M) on-device.\n\n" +
+                        "• Full phone control by voice (v1.6.0): media play/pause/next/previous/stop, " +
+                        "\"play <song>\" (YouTube search — tap the video to play it), open any website " +
+                        "(\"open youtube.com\"), camera, gallery, files, settings, contacts, dialer, " +
+                        "clock, alarm and timer (Clock app opens pre-filled — tap Save/Start there), " +
+                        "SMS by voice (spoken confirmation first), screenshot (saved to Pictures / " +
+                        "The Structure), Bluetooth on/off, auto-rotate, \"good night\" (silent + " +
+                        "brightness down + lock), and uninstall by voice (Android's own uninstall " +
+                        "screen — tap OK there). Mobile data, airplane mode, hotspot and location " +
+                        "open their exact Settings panel — a normal app cannot toggle those directly, " +
+                        "so the app says so and opens the switch for you. Every command also works " +
+                        "typed in Chat, through the same engine.\n\n" +
+                        "• Honest limits — these are NOT possible from a normal non-root app, so " +
+                        "they were not faked in: system dark mode (needs a system-only permission), " +
+                        "restart / power off, and closing the current app (Back and Home are not " +
+                        "Close — Recents is the way out).\n\n" +
                         "• Wake word is \"The Structure\" — say it anywhere to wake the " +
                         "phone. Full listening is recommended: \"the\" is often mumbled " +
                         "or dropped, so the app also answers to \"da structure\" and the " +
@@ -396,10 +489,14 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                         "phone may wake on other speech too — the voice check and " +
                         "passcode still protect it. Your voiceprint does not need " +
                         "re-enrollment: it checks your voice, not the words.\n\n" +
-                        "• With a Groq key saved, chat answers come from Groq in seconds; " +
-                        "without a key, the on-device brain answers — it is slow on this " +
-                        "phone, a few seconds per reply. Voice commands never wait on " +
-                        "the brain; only chat does.\n" +
+                        "• With a Groq or Gemini key saved, chat answers come from the cloud in seconds — " +
+                        "Groq first, Gemini if Groq does not answer; without either key, the on-device " +
+                        "brain answers — it is slow on this phone, a few seconds per reply. Voice commands " +
+                        "never wait on the brain; only chat does.\n" +
+                        "• The voice-command screen tries Google's Indian-English recognizer first and " +
+                        "falls back to the on-device Vosk model when offline — the same as the chat mic. " +
+                        "The first two seconds after the prompt are still ignored, so the app's own " +
+                        "voice never ends the session.\n" +
                         "• Speech recognition is English (Tanglish). A Telugu speech " +
                         "model exists but is too inaccurate to use.\n" +
                         "• Voice verification is similarity matching, not a security " +

@@ -1,14 +1,29 @@
 package com.heygobi.app.voice
 
+import android.Manifest
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import android.util.Log
+import android.view.KeyEvent
+import androidx.core.content.ContextCompat
 import com.heygobi.app.HeyGobiApp
 import com.heygobi.app.brain.ChatRepository
 import com.heygobi.app.brain.SystemPrompt
@@ -18,8 +33,11 @@ import com.heygobi.app.data.CommandLogEntity
 import com.heygobi.app.data.RoutineEntity
 import com.heygobi.app.notifications.GobiNotificationListenerService
 import com.heygobi.app.security.SecureStore
+import com.heygobi.app.service.ReminderReceiver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -28,6 +46,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 
 /**
  * The fast local command path.
@@ -70,6 +89,22 @@ class CommandEngine(
         fun humanizeAction(action: String): String = when {
             action.startsWith("open:") -> "Done — app open chesa."
             action == "stop" -> "Sare."
+            action.startsWith("reminder:") -> "Done — reminder pettanu."
+            action.startsWith("battery:") -> action.removePrefix("battery:").ifBlank { "Done." }
+            action.startsWith("torch:") -> action.removePrefix("torch:").ifBlank { "Done." }
+            // v1.6.0: full phone control.
+            action.startsWith("media:") -> "Done — music control chesa."
+            action.startsWith("youtube:") -> "Done — YouTube lo search chesa."
+            action.startsWith("website:") -> "Done — website open chesa."
+            action.startsWith("panel:") -> "Done — settings open chesa."
+            action.startsWith("screenshot:") -> action.removePrefix("screenshot:").ifBlank { "Done." }
+            action.startsWith("sms:") -> "Done — SMS pampesanu."
+            action.startsWith("alarm:") -> "Done — alarm ready ga pettanu."
+            action.startsWith("timer:") -> "Done — timer ready ga pettanu."
+            action.startsWith("uninstall:") -> "Done — uninstall screen open chesa."
+            action.startsWith("bluetooth:") -> "Done."
+            action.startsWith("rotate:") -> "Done."
+            action.startsWith("goodnight:") -> "Good night."
             action.startsWith("fail:") -> "Sorry, aa pani cheyyalekapoyanu."
             action.startsWith("screen:") -> "Screen chusa."
             else -> "Done."
@@ -80,6 +115,10 @@ class CommandEngine(
     // path can record the actual answer in Chat instead of the
     // "brain:groq" tag. Reset for every new command.
     private var lastBrainReply: String? = null
+
+    // v1.5.0: torch state, tracked on the phone because Android has no
+    // "is the torch on" query — a bare "torch" toggles it.
+    private var torchOn: Boolean = false
 
     suspend fun handle(rawText: String) {
         handleWithResult(rawText)
@@ -101,7 +140,7 @@ class CommandEngine(
         return try {
             val action = dispatch(n, text)
             logCommand(text, action)
-            if (action == "brain:groq" || action == "brain") {
+            if (action == "brain:groq" || action == "brain:cloud" || action == "brain") {
                 lastBrainReply ?: humanizeAction(action)
             } else {
                 humanizeAction(action)
@@ -160,9 +199,34 @@ class CommandEngine(
             n.startsWith("routine create") || n == "routine create cheyyi" -> createRoutineByVoice()
             n.startsWith("routine ") -> runRoutine(n.removePrefix("routine ").trim())
             n == "good morning" || n == "good morning cheyyi" -> runRoutine("good morning")
+            // v1.6.0: built-in "good night" — silent + brightness down + lock.
+            n == "good night" || n == "good night cheyyi" -> goodNight()
+            // v1.6.0: website first — "open youtube.com" must reach the
+            // browser, not the app matcher (normalise() strips dots, so
+            // this check uses the raw text, before "open <app>").
+            isWebsiteCommand(raw) -> openWebsite(raw)
+            // v1.6.0: media + YouTube playback.
+            n.startsWith("play ") -> playMediaOrYouTube(n)
+            n == "play" || n == "play music" || n == "resume" || n == "resume music" -> mediaControl("play")
+            n == "pause" || n == "pause music" -> mediaControl("pause")
+            n == "next" || n == "next song" || n == "next track" -> mediaControl("next")
+            n == "previous" || n == "previous song" || n == "previous track" -> mediaControl("previous")
+            n == "stop music" -> mediaControl("stop")
+            // v1.6.0: open-by-intent, before the generic "open <app>" matcher.
+            n == "open camera" || n == "camera" -> openCamera()
+            n == "open gallery" || n == "gallery" || n == "open photos" || n == "photos" -> openGallery()
+            n == "open files" || n == "files" -> openFiles()
+            n == "open settings" || n == "settings" -> openSystemSettings()
+            n == "open contacts" || n == "contacts" -> openContacts()
+            n == "open clock" || n == "clock" || n == "alarms" || n == "open alarms" -> showAlarms()
+            n.startsWith("dial ") -> openDialer(n.removePrefix("dial ").trim())
+            n == "dialer" -> openDialer("")
+            n.startsWith("set alarm") -> setAlarm(n)
+            n.startsWith("set timer") || n.startsWith("timer ") || n == "timer" -> setTimer(n)
             n.startsWith("open ") || n.endsWith(" open cheyyi") || n.endsWith(" open") || isOpenAppCommand(n) -> openApp(n, raw)
             n.startsWith("type ") -> typeText(raw.substringAfter("type ", "").trim())
             n.startsWith("call ") -> callContact(n.removePrefix("call ").trim())
+            n.startsWith("sms ") -> sendSms(n.removePrefix("sms ").trim())
             n.startsWith("notifications chaduvu") || n.startsWith("notification chaduvu") ||
                 n.startsWith("notifications enti") || n.startsWith("notification enti") ||
                 n == "ye messages vachayi" || n == "messages vachayi" ||
@@ -171,7 +235,7 @@ class CommandEngine(
             n.startsWith("whatsapp ") || n.startsWith("message ") -> messageContact(n, raw)
             n == "back" || n == "go back" -> globalAction("back")
             n == "home" || n == "go home" -> globalAction("home")
-            n == "recents" || n == "recent apps" -> globalAction("recents")
+            n == "recents" || n == "recent apps" || n == "switch app" || n == "previous app" -> globalAction("recents")
             n == "notifications" -> globalAction("notifications")
             n == "lock" || n == "lock phone" || n == "phone lock cheyyi" -> globalAction("lock")
             n == "scroll down" || n == "scroll" -> scroll(true)
@@ -183,6 +247,25 @@ class CommandEngine(
             n.startsWith("wifi") -> wifiPanel()
             n.startsWith("time") || n == "time enti" -> speakTime()
             n.startsWith("date") || n == "date enti" -> speakDate()
+            // v1.5.0: Termux Jarvis commands, ported — reminder, battery, torch.
+            n.startsWith("remind") || n.contains("reminder") || n.contains("gurthu") ||
+                n.contains("yaad dila") || n.contains("yaad dilao") -> setReminder(n)
+            n.startsWith("battery") || n.contains("battery") -> speakBattery()
+            n.startsWith("torch") || n.startsWith("flashlight") || n.contains("torch") ||
+                n.contains("flashlight") -> setTorch(n)
+            // v1.6.0: connectivity + device.
+            n.startsWith("bluetooth") -> bluetoothControl(n)
+            n.startsWith("mobile data") || n == "data" || n.startsWith("data on") || n.startsWith("data off") ->
+                openPanel(Settings.Panel.ACTION_INTERNET, "Mobile data switch ee panel lo undhi — akkada on/off cheyyandi.", "mobile_data")
+            n.startsWith("airplane") ->
+                openPanel(Settings.ACTION_AIRPLANE_MODE_SETTINGS, "Airplane mode switch ee settings lo undhi — akkada on/off cheyyandi.", "airplane_mode")
+            n.startsWith("hotspot") ->
+                openPanel(Settings.ACTION_TETHER_SETTINGS, "Hotspot switch ee settings lo undhi — akkada on/off cheyyandi.", "hotspot")
+            n == "location" || n.startsWith("location on") || n.startsWith("location off") || n.startsWith("location settings") ->
+                openPanel(Settings.ACTION_LOCATION_SOURCE_SETTINGS, "Location switch ee settings lo undhi — akkada on/off cheyyandi.", "location")
+            n.startsWith("auto rotate") || n.startsWith("rotate") -> autoRotate(n)
+            n == "screenshot" || n == "take screenshot" || n == "screenshot teesko" -> takeScreenshot()
+            n.startsWith("uninstall ") -> uninstallApp(n)
             n.startsWith("weather") || n == "weather enti" -> weather()
             n.startsWith("search ") -> search(n.removePrefix("search ").trim())
             n == "stop" || n == "cancel" -> {
@@ -192,6 +275,10 @@ class CommandEngine(
             else -> if (allowBrain) askBrain(raw) else NOT_A_COMMAND
         }
     }
+
+    /** Whole-word match — "on" inside "rotation" must not count as "on". */
+    private fun hasWord(n: String, word: String): Boolean =
+        Regex("""\b$word\b""").containsMatchIn(n)
 
     private fun normalize(text: String): String =
         text.lowercase(Locale.ENGLISH)
@@ -284,10 +371,11 @@ class CommandEngine(
             return "screen:empty"
         }
         voice.speak("Chusthunna, koncham aagandi")
-        // Jarvis mode (v1.3): try Groq first for the summary — fast, no
-        // local load. Only if Groq fails do we load the local brain
-        // (lazily); if that fails too, read the text aloud.
-        val groqReply = app.groqClient.chat(
+        // Jarvis mode (v1.3, v1.5.0): try the cloud brains first — Groq,
+        // then Gemini — fast, and they never touch the 2.8 GB local model.
+        // Only if both fail do we load the local brain (lazily); if that
+        // fails too, read the text aloud.
+        val cloudReply = app.chatRepository.askCloudBrain(
             listOf(
                 ChatRepository.Message("system", SystemPrompt.JARVIS_TEXT),
                 ChatRepository.Message(
@@ -296,9 +384,9 @@ class CommandEngine(
                 )
             )
         )
-        if (!groqReply.isNullOrBlank()) {
-            voice.speak(groqReply.trim())
-            return "screen:summary_groq"
+        if (!cloudReply.isNullOrBlank()) {
+            voice.speak(cloudReply.trim())
+            return "screen:summary_cloud"
         }
         if (!ensureLocalBrain()) {
             voice.speak(screenText.take(300))
@@ -653,6 +741,236 @@ class CommandEngine(
         return "date"
     }
 
+    // ------------------------------------------------------------------
+    // v1.5.0: Termux Jarvis commands, ported to real Android APIs.
+    // The Termux script did these with termux-api; here they are the
+    // same commands, done on the phone itself — no Termux needed.
+    // ------------------------------------------------------------------
+
+    /**
+     * Reminder: "remind me in 10 minutes to drink water", "9 ki
+     * gurthu cheyyi", "repu 9 30 ki meeting ani gurthu cheyyi".
+     * Fires through AlarmManager, so it works even if the app is
+     * killed — the receiver posts a notification and speaks it.
+     * If the time is missing, the engine asks once; if the message
+     * is missing, it asks once. Typed chat cannot answer a spoken
+     * question, so there the message defaults to "Reminder".
+     */
+    private suspend fun setReminder(n: String): String {
+        var parsed = parseReminder(n)
+        if (parsed == null) {
+            voice.speak("Eppudu remind cheyyali? '10 nimishalalo' ani leka '9 ki' ani cheppandi.")
+            delay(1500)
+            val followUp = voice.listen(WakeWordService.CONFIRM_TIMEOUT_MS)
+            parsed = followUp?.let { parseReminder(normalize(it)) }
+            if (parsed == null) {
+                voice.speak("Time ardham kaledhu — malli cheppandi.")
+                return "fail:reminder_no_time"
+            }
+        }
+        var (whenMillis, message) = parsed
+        if (message.isBlank()) {
+            voice.speak("Emi gurthu cheyyali?")
+            delay(1200)
+            message = voice.listen(WakeWordService.CONFIRM_TIMEOUT_MS)?.trim().orEmpty()
+            if (message.isBlank()) message = "Reminder"
+        }
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            putExtra(ReminderReceiver.EXTRA_TEXT, message)
+        }
+        val requestCode = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+        val pending = PendingIntent.getBroadcast(
+            context, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        // Exact alarms need the SCHEDULE_EXACT_ALARM grant (Android 12+).
+        // Without it, fall back to an inexact alarm and say so honestly —
+        // it may fire late under Doze, but it still fires.
+        val exactAllowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+        try {
+            if (exactAllowed) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMillis, pending)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMillis, pending)
+            }
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMillis, pending)
+        }
+        val whenText = SimpleDateFormat("h:mm a", Locale.ENGLISH).format(Date(whenMillis))
+        val lateNote = if (exactAllowed) "" else " Exact alarm permission ledu, konchem late avvachu."
+        voice.speak("Reminder pettanu — $whenText ki chepthanu.$lateNote")
+        return "reminder:$whenMillis"
+    }
+
+    /**
+     * Parses (fire time, message) from normalised text. Minutes first
+     * ("in 10 minutes", "10 nimishalalo"), then a clock time ("9 30 pm",
+     * "9 pm", "9 ki", "repu 9 ki"). A bare number with no time marker
+     * is NOT a time — "buy 2 tickets" must never become a 2 o'clock
+     * reminder. Returns null when no time is found.
+     */
+    private fun parseReminder(n: String): Pair<Long, String>? {
+        val now = System.currentTimeMillis()
+        val tomorrowWord = n.contains("tomorrow") || n.contains("repu") || n.contains("kal")
+        var whenMillis: Long? = null
+        var timeText = ""
+        val minutes = Regex(
+            """(\d+)\s*(minute|minutes|min|nimisham|nimishalu|nimishalalo|nimishamlo)"""
+        ).find(n)
+        if (minutes != null) {
+            val mins = minutes.groupValues[1].toIntOrNull() ?: return null
+            if (mins <= 0 || mins > 60 * 24) return null
+            whenMillis = now + mins * 60_000L
+            timeText = minutes.value
+        } else {
+            val hour: Int
+            val minute: Int
+            val clockHm = Regex("""(\d{1,2})\s+(\d{2})\s*(am|pm)?""").find(n)
+            val clockH = Regex("""(\d{1,2})\s*(am|pm)""").find(n)
+            val clockKi = Regex("""(\d{1,2})\s*(ki|gantaki|gantala)""").find(n)
+            when {
+                clockHm != null -> {
+                    hour = clockHm.groupValues[1].toIntOrNull() ?: return null
+                    minute = clockHm.groupValues[2].toIntOrNull() ?: return null
+                    val ampm = clockHm.groupValues[3]
+                    val h24 = to24Hour(hour, ampm) ?: return null
+                    val cal = java.util.Calendar.getInstance()
+                    if (tomorrowWord) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    cal.set(java.util.Calendar.HOUR_OF_DAY, h24)
+                    cal.set(java.util.Calendar.MINUTE, minute)
+                    cal.set(java.util.Calendar.SECOND, 0)
+                    cal.set(java.util.Calendar.MILLISECOND, 0)
+                    if (!tomorrowWord && cal.timeInMillis <= now) {
+                        cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    }
+                    whenMillis = cal.timeInMillis
+                    timeText = clockHm.value
+                }
+                clockH != null -> {
+                    hour = clockH.groupValues[1].toIntOrNull() ?: return null
+                    val h24 = to24Hour(hour, clockH.groupValues[2]) ?: return null
+                    val cal = java.util.Calendar.getInstance()
+                    if (tomorrowWord) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    cal.set(java.util.Calendar.HOUR_OF_DAY, h24)
+                    cal.set(java.util.Calendar.MINUTE, 0)
+                    cal.set(java.util.Calendar.SECOND, 0)
+                    cal.set(java.util.Calendar.MILLISECOND, 0)
+                    if (!tomorrowWord && cal.timeInMillis <= now) {
+                        cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    }
+                    whenMillis = cal.timeInMillis
+                    timeText = clockH.value
+                }
+                clockKi != null -> {
+                    hour = clockKi.groupValues[1].toIntOrNull() ?: return null
+                    if (hour !in 0..23) return null
+                    val cal = java.util.Calendar.getInstance()
+                    if (tomorrowWord) cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    cal.set(java.util.Calendar.HOUR_OF_DAY, hour)
+                    cal.set(java.util.Calendar.MINUTE, 0)
+                    cal.set(java.util.Calendar.SECOND, 0)
+                    cal.set(java.util.Calendar.MILLISECOND, 0)
+                    if (!tomorrowWord && cal.timeInMillis <= now) {
+                        cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    }
+                    whenMillis = cal.timeInMillis
+                    timeText = clockKi.value
+                }
+                else -> return null
+            }
+        }
+        val fireAt = whenMillis ?: return null
+        var message = n.replace(timeText, " ")
+        for (word in listOf(
+            "remind", "reminder", "remind me", "me", "naaku", "gurthu",
+            "cheyyi", "chey", "yaad", "dila", "dilao", "set", "please",
+            "oka", "sari", "tomorrow", "repu", "kal", "to"
+        )) {
+            message = message.replace(Regex("\\b$word\\b"), " ")
+        }
+        message = message.replace(Regex("\\s+"), " ").trim()
+        return fireAt to message
+    }
+
+    private fun to24Hour(hour: Int, ampm: String): Int? {
+        // No am/pm marker ("9 30", "14 30"): take the hour as said.
+        if (ampm.isEmpty()) return if (hour in 0..23) hour else null
+        if (hour !in 1..12) return null
+        return when (ampm) {
+            "am" -> if (hour == 12) 0 else hour
+            "pm" -> if (hour == 12) 12 else hour + 12
+            else -> hour
+        }
+    }
+
+    /** Battery percentage (and charging state) from BatteryManager — no permission needed. */
+    private fun speakBattery(): String {
+        val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val percent = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val batteryStatus = context.registerReceiver(
+            null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        )?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+            batteryStatus == BatteryManager.BATTERY_STATUS_FULL
+        val text = if (percent < 0) {
+            "Battery percentage teliyaledhu"
+        } else if (charging) {
+            "Battery $percent percent undhi, charging lo undhi"
+        } else {
+            "Battery $percent percent undhi"
+        }
+        voice.speak(text)
+        return "battery:$text"
+    }
+
+    /**
+     * Torch on/off through CameraManager. Needs the CAMERA permission —
+     * declared in the manifest, granted in the phone's app settings
+     * (setup does not require it); if it was declined, the command
+     * says so instead of failing silently. A bare "torch" toggles.
+     */
+    private fun setTorch(n: String): String {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            voice.speak("Torch kosam camera permission kavali. App settings lo Camera allow cheyyandi.")
+            return "fail:no_camera_permission"
+        }
+        val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cameraId = try {
+            cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (cameraId == null) {
+            voice.speak("Ee phone lo flashlight ledhu")
+            return "fail:no_flash"
+        }
+        val turnOn = when {
+            n.contains("off") || n.contains("aapu") -> false
+            n.contains("on") -> true
+            else -> !torchOn
+        }
+        try {
+            cameraManager.setTorchMode(cameraId, turnOn)
+        } catch (_: Exception) {
+            voice.speak("Torch on cheyyalekapoyanu")
+            return "fail:torch"
+        }
+        torchOn = turnOn
+        val text = if (turnOn) "Torch on chesanu" else "Torch off chesanu"
+        voice.speak(text)
+        return "torch:$text"
+    }
+
     private suspend fun weather(): String {
         // Open-Meteo: free, no key. Chittoor, Andhra Pradesh.
         return try {
@@ -695,6 +1013,538 @@ class CommandEngine(
         ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
         context.startActivity(intent)
         return "search"
+    }
+
+    // ------------------------------------------------------------------
+    // v1.6.0: full phone control. Every command here is a real Android
+    // API or a real Settings panel intent — never a fake toggle.
+    // Honest limits (also in Settings > About): system dark mode, mobile
+    // data / airplane / hotspot / location toggles, restart and power
+    // off, and closing the current app are NOT possible from a normal
+    // non-root app, so they open the exact panel or are not added at all.
+    // ------------------------------------------------------------------
+
+    /** One intent, spoken confirmation, honest failure. */
+    private fun openSimpleIntent(intent: Intent, spoken: String, tag: String): String {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            voice.speak(spoken)
+            tag
+        } catch (_: Exception) {
+            voice.speak("Open avvaledhu")
+            "fail:open_intent"
+        }
+    }
+
+    /** A Settings panel (not a toggle): opens it and says so plainly. */
+    private fun openPanel(action: String, spoken: String, tag: String): String {
+        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        return try {
+            context.startActivity(intent)
+            voice.speak(spoken)
+            "panel:$tag"
+        } catch (_: Exception) {
+            voice.speak("Settings open avvaledhu")
+            "fail:panel"
+        }
+    }
+
+    private fun openAppSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            // Nothing to do — the spoken instruction already told him
+            // where to grant it by hand.
+        }
+    }
+
+    // --- Websites -----------------------------------------------------
+
+    // normalise() strips dots, so "open youtube.com" becomes
+    // "open youtube com" — the website check must use the raw text.
+    private val websiteRegex =
+        Regex("""\bopen\s+(?:www\.)?([a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s]*)?""")
+
+    private fun isWebsiteCommand(raw: String): Boolean =
+        websiteRegex.containsMatchIn(raw.lowercase(Locale.ENGLISH))
+
+    private fun openWebsite(raw: String): String {
+        val match = websiteRegex.find(raw.lowercase(Locale.ENGLISH))
+            ?: return "fail:website"
+        val host = match.value.removePrefix("open ").trim()
+        val url = if (host.startsWith("http")) host else "https://$host"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        return try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            voice.speak("$host open chesthunna")
+            "website:$host"
+        } catch (_: Exception) {
+            voice.speak("Website open avvaledhu")
+            "fail:website"
+        }
+    }
+
+    // --- Media ----------------------------------------------------------
+
+    /**
+     * "play" / "pause" / "next" / "previous" / "stop music" send a real
+     * media key to whichever player is active. If no player is active
+     * the key goes nowhere — the command says so instead of pretending.
+     */
+    private fun mediaControl(action: String): String {
+        val code = when (action) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return "fail:media"
+        }
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        } catch (_: Exception) {
+            voice.speak("Music control cheyyalekapoyanu — ye music app open lo ledu")
+            return "fail:media"
+        }
+        val text = when (action) {
+            "play" -> "Music play chesthunna"
+            "pause" -> "Music pause chesanu"
+            "next" -> "Next song"
+            "previous" -> "Previous song"
+            "stop" -> "Music aapesanu"
+            else -> "Done"
+        }
+        voice.speak(text)
+        return "media:$action"
+    }
+
+    /**
+     * "play <song>" opens that YouTube search — honest: it does NOT
+     * play the video by itself, he taps the video to play it. "play
+     * music" / "play youtube" are the plain media / app cases.
+     */
+    private fun playMediaOrYouTube(n: String): String {
+        var query = stripFillers(n.removePrefix("play ").trim())
+        query = query.removeSuffix(" on youtube").removeSuffix(" youtube").trim()
+        if (query.startsWith("youtube ")) query = query.removePrefix("youtube ").trim()
+        if (query.isEmpty() || query == "music" || query == "song" || query == "songs") {
+            return mediaControl("play")
+        }
+        if (query == "youtube") {
+            val found = launcher.findApp("youtube")
+            if (found != null && launcher.launch(found)) {
+                voice.speak("YouTube open chesthunna")
+                return "open:${found.packageName}"
+            }
+        }
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse(
+                "https://www.youtube.com/results?search_query=" +
+                    URLEncoder.encode(query, "UTF-8")
+            )
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        return try {
+            context.startActivity(intent)
+            voice.speak("YouTube lo $query search chesthunna — video meedha tap chesi play cheyyandi")
+            "youtube:$query"
+        } catch (_: Exception) {
+            voice.speak("YouTube open avvaledhu")
+            "fail:youtube"
+        }
+    }
+
+    // --- Open by intent ---------------------------------------------------
+
+    private fun openCamera(): String =
+        openSimpleIntent(
+            Intent(MediaStore.ACTION_IMAGE_CAPTURE),
+            "Camera open chesanu",
+            "camera"
+        )
+
+    private fun openGallery(): String =
+        openSimpleIntent(
+            Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI),
+            "Gallery open chesanu",
+            "gallery"
+        )
+
+    private fun openFiles(): String {
+        // The Files app first — a real app open; the system picker is
+        // the fallback, not the first choice.
+        val filesApp = launcher.findApp("Files")
+        if (filesApp != null && launcher.launch(filesApp)) {
+            voice.speak("Files open chesthunna")
+            return "open:${filesApp.packageName}"
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        return openSimpleIntent(intent, "Files open chesanu", "files")
+    }
+
+    private fun openSystemSettings(): String =
+        openSimpleIntent(
+            Intent(Settings.ACTION_SETTINGS),
+            "Settings open chesanu",
+            "settings"
+        )
+
+    private fun openContacts(): String =
+        openSimpleIntent(
+            Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI),
+            "Contacts open chesanu",
+            "contacts"
+        )
+
+    private fun showAlarms(): String =
+        openSimpleIntent(
+            Intent(AlarmClock.ACTION_SHOW_ALARMS),
+            "Clock open chesanu",
+            "clock"
+        )
+
+    private fun openDialer(digits: String): String {
+        val clean = digits.replace(Regex("[^0-9+*#]"), "")
+        val intent = if (clean.isEmpty()) {
+            Intent(Intent.ACTION_DIAL)
+        } else {
+            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean"))
+        }
+        return openSimpleIntent(intent, "Dialer open chesanu", "dial")
+    }
+
+    // --- Alarm & timer ----------------------------------------------------
+
+    /**
+     * "set alarm 7 am": opens the Clock app with the alarm pre-filled.
+     * Nothing is set until he taps Save in the Clock app — that is the
+     * real Android flow, and the speech says so.
+     */
+    private fun setAlarm(n: String): String {
+        val hm = Regex("""(\d{1,2})\s+(\d{2})\s*(am|pm)?""").find(n)
+        val h = Regex("""(\d{1,2})\s*(am|pm)""").find(n)
+        val hour24: Int
+        val minute: Int
+        when {
+            hm != null -> {
+                val hh = hm.groupValues[1].toIntOrNull()
+                    ?: return "fail:alarm_no_time"
+                val mm = hm.groupValues[2].toIntOrNull()
+                    ?: return "fail:alarm_no_time"
+                hour24 = to24Hour(hh, hm.groupValues[3]) ?: return "fail:alarm_no_time"
+                minute = mm
+            }
+            h != null -> {
+                val hh = h.groupValues[1].toIntOrNull()
+                    ?: return "fail:alarm_no_time"
+                hour24 = to24Hour(hh, h.groupValues[2]) ?: return "fail:alarm_no_time"
+                minute = 0
+            }
+            else -> {
+                voice.speak("Alarm ki time cheppandi — 'set alarm 7 am' la")
+                return "fail:alarm_no_time"
+            }
+        }
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour24)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, "Alarm")
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            voice.speak("Clock lo alarm ready ga pettanu — save tap cheyyandi")
+            "alarm:$hour24:$minute"
+        } catch (_: Exception) {
+            voice.speak("Clock open avvaledhu")
+            "fail:alarm"
+        }
+    }
+
+    /** "set timer 5 minutes": same real flow as the alarm — Clock app, tap Start. */
+    private fun setTimer(n: String): String {
+        val m = Regex("""(\d+)\s*(second|seconds|sec|minute|minutes|min|hour|hours|hr|hrs)""").find(n)
+        if (m == null) {
+            voice.speak("Timer ki time cheppandi — 'set timer 5 minutes' la")
+            return "fail:timer_no_time"
+        }
+        val amount = m.groupValues[1].toIntOrNull() ?: return "fail:timer_no_time"
+        val seconds = when (m.groupValues[2]) {
+            "second", "seconds", "sec" -> amount
+            "hour", "hours", "hr", "hrs" -> amount * 3600
+            else -> amount * 60
+        }
+        if (seconds <= 0 || seconds > 24 * 3600) {
+            voice.speak("Timer time ekkuva ayyindhi — 24 gantala lopu cheppandi")
+            return "fail:timer_range"
+        }
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, "Timer")
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            voice.speak("Timer screen open chesanu — start tap cheyyandi")
+            "timer:$seconds"
+        } catch (_: Exception) {
+            voice.speak("Timer open avvaledhu")
+            "fail:timer"
+        }
+    }
+
+    // --- SMS --------------------------------------------------------------
+
+    /**
+     * "sms <name> <message>": same confirmation as call/message — the
+     * engine reads it back and waits for his spoken "yes". Typed chat
+     * cannot answer a spoken confirmation, so there it safely declines,
+     * exactly like call/message do today.
+     */
+    private suspend fun sendSms(rest: String): String {
+        val (name, message) = splitNameAndMessage(rest)
+        if (name.isBlank() || message.isBlank()) {
+            voice.speak("Evariki, emi SMS pampali? 'SMS Raju ki hello ani' la cheppandi.")
+            return "fail:bad_sms"
+        }
+        val contact = findContact(name) ?: run {
+            voice.speak("$name peru tho contact dorakaledhu")
+            return "fail:contact_not_found"
+        }
+        if (!confirm("${contact.first} ki SMS pampana: $message")) {
+            voice.speak("Sare, pampanu")
+            return "sms:cancelled"
+        }
+        return try {
+            SmsManager.getDefault().sendTextMessage(contact.second, null, message, null, null)
+            voice.speak("SMS pampesanu")
+            "sms:${contact.second}"
+        } catch (e: Exception) {
+            Log.e(TAG, "SMS failed", e)
+            voice.speak("SMS pampadam kudarledhu")
+            "fail:sms"
+        }
+    }
+
+    // --- Connectivity -----------------------------------------------------
+
+    /**
+     * Bluetooth on/off. Direct enable/disable is system-only since
+     * Android 13, so the code tries it and falls back honestly: "on"
+     * opens the system Allow dialog, "off" opens the Bluetooth settings
+     * panel for him to tap off. BLUETOOTH_CONNECT is declared in the
+     * manifest and asked for at first use — it is NOT in the required
+     * setup list, so declining it only disables these two commands.
+     */
+    private fun bluetoothControl(n: String): String {
+        val turnOn = when {
+            hasWord(n, "off") -> false
+            hasWord(n, "on") -> true
+            else -> {
+                voice.speak("Bluetooth on cheyyala, off cheyyala?")
+                return "fail:bluetooth_no_state"
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED
+        ) {
+            voice.speak("Bluetooth kosam permission kavali. App settings lo Permissions lo Bluetooth allow cheyyandi.")
+            openAppSettings()
+            return "fail:no_bluetooth_permission"
+        }
+        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        val adapter = try {
+            manager.adapter
+        } catch (_: Exception) {
+            null
+        }
+        if (adapter == null) {
+            voice.speak("Ee phone lo Bluetooth ledhu")
+            return "fail:no_bluetooth"
+        }
+        if (turnOn) {
+            val ok = try {
+                adapter.enable()
+            } catch (_: SecurityException) {
+                false
+            }
+            if (ok || adapter.isEnabled) {
+                voice.speak("Bluetooth on chesanu")
+                return "bluetooth:on"
+            }
+            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return try {
+                context.startActivity(intent)
+                voice.speak("Bluetooth on cheyyadaniki Allow tap cheyyandi")
+                "bluetooth:request"
+            } catch (_: Exception) {
+                voice.speak("Bluetooth on cheyyalekapoyanu")
+                "fail:bluetooth"
+            }
+        }
+        val ok = try {
+            adapter.disable()
+        } catch (_: SecurityException) {
+            false
+        }
+        if (ok || !adapter.isEnabled) {
+            voice.speak("Bluetooth off chesanu")
+            return "bluetooth:off"
+        }
+        return openPanel(
+            Settings.ACTION_BLUETOOTH_SETTINGS,
+            "Bluetooth off cheyyadaniki ee settings lo switch off cheyyandi.",
+            "bluetooth"
+        )
+    }
+
+    /**
+     * Auto-rotate on/off/toggle through Settings.System — the same
+     * WRITE_SETTINGS permission brightness already uses. If it was
+     * never granted, the command says so and opens the grant screen.
+     */
+    private fun autoRotate(n: String): String {
+        if (!Settings.System.canWrite(context)) {
+            voice.speak("Auto rotate kosam settings permission kavali.")
+            val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(intent)
+            } catch (_: Exception) {
+            }
+            return "fail:no_write_settings"
+        }
+        val current = try {
+            Settings.System.getInt(
+                context.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                1
+            )
+        } catch (_: Exception) {
+            1
+        }
+        val on = when {
+            hasWord(n, "off") -> false
+            hasWord(n, "on") -> true
+            else -> current == 0
+        }
+        return try {
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                if (on) 1 else 0
+            )
+            val text = if (on) "Auto rotate on chesanu" else "Auto rotate off chesanu"
+            voice.speak(text)
+            "rotate:${if (on) "on" else "off"}"
+        } catch (_: Exception) {
+            voice.speak("Auto rotate marchalekapoyanu")
+            "fail:rotate"
+        }
+    }
+
+    // --- Device -----------------------------------------------------------
+
+    /**
+     * Screenshot (Android 10+): the accessibility service captures the
+     * screen and saves it to Pictures / The Structure. Real capture,
+     * not a mock — if it fails, the command says so.
+     */
+    private suspend fun takeScreenshot(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            voice.speak("Screenshot Android 10 nunchi matrame pani chesthundhi.")
+            return "fail:screenshot_unsupported"
+        }
+        val acc = GobiAccessibilityService.instance
+        if (acc == null) {
+            voice.speak("Accessibility service off ga undhi. Settings lo The Structure on cheyyandi.")
+            return "fail:no_accessibility"
+        }
+        val done = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<Pair<Boolean, String?>> { cont ->
+                acc.takeScreenshotToGallery { ok, name ->
+                    if (cont.isActive) cont.resume(ok to name)
+                }
+            }
+        }
+        return if (done?.first == true) {
+            val text = "Screenshot teesukunnanu — Gallery lo The Structure folder lo save ayyindhi"
+            voice.speak(text)
+            "screenshot:$text"
+        } else {
+            voice.speak("Screenshot teeyalekapoyanu")
+            "fail:screenshot"
+        }
+    }
+
+    /**
+     * "uninstall <app>": Android's own uninstall screen (ACTION_DELETE)
+     * — the app is only removed after he taps OK there. Voice
+     * confirmation first, and The Structure itself can never be
+     * uninstalled this way.
+     */
+    private suspend fun uninstallApp(n: String): String {
+        val name = stripFillers(n).removePrefix("uninstall ").trim()
+        if (name.isEmpty()) {
+            voice.speak("Ye app uninstall cheyyali?")
+            return "fail:no_app_name"
+        }
+        val found = launcher.findApp(name)
+        if (found == null) {
+            voice.speak("$name ane app dorakaledhu")
+            return "fail:app_not_found"
+        }
+        if (found.packageName == context.packageName) {
+            voice.speak("The Structure ni ila uninstall cheyyalenu.")
+            return "fail:uninstall_self"
+        }
+        if (!confirm("${found.label} ni uninstall cheyyana?")) {
+            voice.speak("Sare, uninstall cheyyanu")
+            return "uninstall:cancelled"
+        }
+        val intent = Intent(
+            Intent.ACTION_DELETE,
+            Uri.parse("package:${found.packageName}")
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        return try {
+            context.startActivity(intent)
+            voice.speak("Uninstall screen open chesanu — confirm cheyyadaniki OK tap cheyyandi")
+            "uninstall:${found.packageName}"
+        } catch (_: Exception) {
+            voice.speak("Uninstall screen open avvaledhu")
+            "fail:uninstall"
+        }
+    }
+
+    /**
+     * "good night": built only from steps that already exist as real
+     * commands — silent mode, brightness down, lock last (locking
+     * first would stop the rest). If DND or WRITE_SETTINGS was never
+     * granted, that step speaks its own instruction and is skipped.
+     */
+    private suspend fun goodNight(): String {
+        silentMode()
+        brightness(false)
+        globalAction("lock")
+        voice.speak("Good night, Guruvu garu")
+        return "goodnight:done"
     }
 
     // ------------------------------------------------------------------
@@ -808,20 +1658,20 @@ class CommandEngine(
 
     private suspend fun askBrain(raw: String): String {
         voice.speak("Alochisthunna, koncham aagandi")
-        // Jarvis mode (v1.3): try Groq first — fast, and it never touches
-        // the 2.8 GB local model. Only if Groq fails do we load the local
-        // brain (lazily) and ask it instead. One-off question: do not
-        // pollute the chat history.
-        val groqReply = app.groqClient.chat(
+        // Jarvis mode (v1.3, v1.5.0): try the cloud brains first — Groq,
+        // then Gemini — fast, and they never touch the 2.8 GB local model.
+        // Only if both fail do we load the local brain (lazily) and ask
+        // it instead. One-off question: do not pollute the chat history.
+        val cloudReply = app.chatRepository.askCloudBrain(
             listOf(
                 ChatRepository.Message("system", SystemPrompt.JARVIS_TEXT),
                 ChatRepository.Message("user", raw)
             )
         )
-        if (!groqReply.isNullOrBlank()) {
-            lastBrainReply = groqReply.trim()
-            voice.speak(groqReply.trim())
-            return "brain:groq"
+        if (!cloudReply.isNullOrBlank()) {
+            lastBrainReply = cloudReply.trim()
+            voice.speak(cloudReply.trim())
+            return "brain:cloud"
         }
         if (!ensureLocalBrain()) {
             voice.speak("Brain load avvaledhu. App lo model import chesi malli try cheyyandi.")

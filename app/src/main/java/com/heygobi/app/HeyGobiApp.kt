@@ -4,6 +4,7 @@ import android.app.Application
 import com.heygobi.app.audio.TtsEngine
 import com.heygobi.app.audio.VoskManager
 import com.heygobi.app.brain.ChatRepository
+import com.heygobi.app.brain.GeminiClient
 import com.heygobi.app.brain.GroqClient
 import com.heygobi.app.brain.LlamaBridge
 import com.heygobi.app.data.AppDatabase
@@ -36,6 +37,8 @@ class HeyGobiApp : Application() {
         private set
     lateinit var groqClient: GroqClient
         private set
+    lateinit var geminiClient: GeminiClient
+        private set
     lateinit var chatRepository: ChatRepository
         private set
     lateinit var voskManager: VoskManager
@@ -61,7 +64,8 @@ class HeyGobiApp : Application() {
         database = AppDatabase.get(this)
         llamaBridge = LlamaBridge(this)
         groqClient = GroqClient(this, secureStore)
-        chatRepository = ChatRepository(database.chatDao(), llamaBridge, groqClient, secureStore) { chatCommandEngine }
+        geminiClient = GeminiClient(this, secureStore)
+        chatRepository = ChatRepository(database.chatDao(), llamaBridge, groqClient, geminiClient, secureStore) { chatCommandEngine }
         voskManager = VoskManager(this)
         speakerVerifier = SpeakerVerifier(this, secureStore)
         ttsEngine = TtsEngine(this)

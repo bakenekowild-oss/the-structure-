@@ -8,6 +8,33 @@ itself. No accounts, no subscription, no expiry. An optional free Groq key
 ("Jarvis mode", Settings) makes chat answer in seconds; without it the
 on-device brain answers.
 
+**v1.6.0 — what changed:** full phone control by voice ("each and everything" the user asked for, as far as a normal non-root app can go). New in CommandEngine, all real Android APIs or real Settings panels: media play/pause/next/previous/stop (real media keys to the active player); "play <song>" (YouTube search — tap the video to play it, the app does not claim in-app playback); open any website ("open youtube.com"); camera, gallery, files, settings, contacts, dialer, clock; alarm and timer (Clock app opens pre-filled — tap Save/Start there); SMS by voice ("sms <name> <message>", spoken confirmation first, like call/message); screenshot (accessibility takeScreenshot, API 30+, saved to Pictures / The Structure); Bluetooth on/off (BLUETOOTH_CONNECT, asked at first use, NOT in the required setup list — direct toggle is system-only since Android 13, so "on" falls back to the system Allow dialog and "off" to the Bluetooth settings panel); auto-rotate (same WRITE_SETTINGS permission as brightness); "good night" (silent + brightness down + lock, built only from existing real commands); uninstall by voice (Android's own uninstall screen, tap OK there, and The Structure itself can never be uninstalled this way). Mobile data, airplane mode, hotspot and location open their exact Settings panel and say so — a normal app cannot toggle those. Every new command routes through the same CommandEngine for voice and typed chat. NOT added, honestly, because no normal app can do them: system dark mode (needs WRITE_SECURE_SETTINGS / a signature permission), restart / power off, and closing the current app (Back/Home are not Close). Same package and signing key, so v1.6.0 installs as an update — no uninstall, no setup redo. This build includes everything from v1.5.0 (Gemini second brain, Google-first voice screen, reminder/battery/torch) — push once, both land.
+
+**v1.5.0 — what changed:** the Termux Jarvis, merged in. (1) Gemini is a
+second cloud brain: a free Google AI Studio key (Settings, next to the Groq
+key) is tried after Groq and before the on-device brain — Groq, then Gemini,
+then Gemma. Groq behaviour is unchanged when its key is present and working.
+(2) The voice-command screen now tries Google's Indian-English recognizer
+first, Vosk only as the offline fallback — the same switch the chat mic got
+in v1.4.4. The 2-second echo grace is kept. (3) The Termux Jarvis commands
+are now real voice commands: "remind me in 10 minutes to drink water" /
+"9 ki gurthu cheyyi" (AlarmManager — fires even if the app is killed, as a
+notification plus spoken reminder), "battery", and "torch on/off" (needs the
+Camera permission, granted in the phone's app settings — declining it only
+disables the torch). Time was already there. Wake word, voiceprint,
+passcode, notification listener and CommandEngine are untouched. Same
+package and signing key, so v1.5.0 installs as an update — no uninstall,
+no setup redo. To prove the Gemini brain works: clear the Groq key in
+Settings, save only the Gemini key, and ask a chat question — the reply
+comes from Gemini.
+
+**v1.4.5 — what changed:** one-line build fix. v1.4.3 and v1.4.4 both
+failed in GitHub Actions at "Build debug APK" because the new floating
+overlay panel used `.collect` on its state without importing it — the
+compiler could not find it. The missing import is added; nothing else
+changes. Same package and signing key, so v1.4.5 installs as an update —
+no uninstall, no setup redo.
+
 **v1.4.4 — what changed:** the app finally hears him. The chat mic used
 to run everything through the tiny on-device Vosk model, which mangled
 his words into "tied around on" / "kira a loud mouth" — now the chat mic

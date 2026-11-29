@@ -2,11 +2,20 @@ package com.heygobi.app.control
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ContentValues
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * The Structure's hands on the screen.
@@ -97,6 +106,71 @@ class GobiAccessibilityService : AccessibilityService() {
         val top = metrics.heightPixels * 0.3f
         val bottom = metrics.heightPixels * 0.75f
         return if (down) swipe(cx, bottom, cx, top) else swipe(cx, top, cx, bottom)
+    }
+
+    // ------------------------------------------------------------------
+    // Screenshot (v1.6.0)
+    // ------------------------------------------------------------------
+
+    /**
+     * Captures the screen (AccessibilityService.takeScreenshot, API 30+)
+     * and saves it as a PNG in Pictures / The Structure, so it appears
+     * in the Gallery. Calls [onDone] with (true, file name) on success
+     * or (false, null) on any failure — the caller speaks the result.
+     * No storage permission is needed: MediaStore owns the file.
+     */
+    fun takeScreenshotToGallery(onDone: (Boolean, String?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onDone(false, null)
+            return
+        }
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                TakeScreenshotCallback { result ->
+                    try {
+                        if (result.status != ScreenshotResult.STATUS_SUCCESS ||
+                            result.bitmap == null
+                        ) {
+                            onDone(false, null)
+                            return@TakeScreenshotCallback
+                        }
+                        val name = "screenshot-" +
+                            SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) +
+                            ".png"
+                        val values = ContentValues().apply {
+                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                            put(
+                                MediaStore.Images.Media.RELATIVE_PATH,
+                                Environment.DIRECTORY_PICTURES + "/The Structure"
+                            )
+                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                        val uri = contentResolver.insert(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            values
+                        )
+                        if (uri == null) {
+                            onDone(false, null)
+                            return@TakeScreenshotCallback
+                        }
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            result.bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        }
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        contentResolver.update(uri, values, null, null)
+                        onDone(true, name)
+                    } catch (_: Exception) {
+                        onDone(false, null)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            onDone(false, null)
+        }
     }
 
     // ------------------------------------------------------------------

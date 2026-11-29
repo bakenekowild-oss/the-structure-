@@ -71,21 +71,23 @@ fun ChatScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    // The Groq key is read live on every composition, so the header always
+    // The cloud keys are read live on every composition, so the header always
     // shows which brain is actually answering: Jarvis mode when a key is
     // saved, the on-device Gemma line only when the local brain is the
     // active brain (no key saved).
     val hasGroqKey = app.chatRepository.hasGroqKey()
+    val hasGeminiKey = app.chatRepository.hasGeminiKey()
+    val hasCloudKey = hasGroqKey || hasGeminiKey
 
-    // Chat is allowed when the local brain is ready, or when a Groq key is
-    // saved (Jarvis mode) — Groq answers without the local model loaded.
-    val canChat = brainState == BrainState.READY || brainState == BrainState.JARVIS || hasGroqKey
+    // Chat is allowed when the local brain is ready, or when a cloud key is
+    // saved (Jarvis mode) — the cloud answers without the local model loaded.
+    val canChat = brainState == BrainState.READY || brainState == BrainState.JARVIS || hasCloudKey
 
     LaunchedEffect(Unit) {
-        // Jarvis mode (v1.3): Groq answers chat, so the 2.8 GB local model
-        // is NOT loaded here at all. It loads lazily only if a Groq
-        // request fails (see ChatRepository.ensureLocalLoaded).
-        if (app.chatRepository.hasGroqKey()) {
+        // Jarvis mode (v1.3, v1.5.0): a cloud brain answers chat, so the
+        // 2.8 GB local model is NOT loaded here at all. It loads lazily
+        // only if both cloud brains fail (see ChatRepository.ensureLocalLoaded).
+        if (app.chatRepository.hasGroqKey() || app.chatRepository.hasGeminiKey()) {
             brainState = BrainState.JARVIS
             return@LaunchedEffect
         }
@@ -123,10 +125,10 @@ fun ChatScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
             else if (brainState == BrainState.NOT_LOADED) "Brain is not loaded"
             else "Brain failed to load"
         BrainState.READY ->
-            if (hasGroqKey) "Brain ready — Jarvis mode"
+            if (hasCloudKey) "Brain ready — Jarvis mode"
             else "Brain ready — Gemma 3 4B (on-device)"
         BrainState.JARVIS ->
-            if (hasGroqKey) "Brain ready — Jarvis mode"
+            if (hasCloudKey) "Brain ready — Jarvis mode"
             else "Brain is not loaded"
     }
 

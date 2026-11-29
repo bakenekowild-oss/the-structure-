@@ -42,6 +42,21 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" />
+    <!-- v1.5.0: torch command (CameraManager) and exact reminder alarms. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- v1.6.0: Bluetooth on/off. BLUETOOTH_CONNECT is a runtime permission
+         (Android 12+); it is NOT in the required setup list — the command
+         asks for it at first use, and declining it only disables the
+         Bluetooth commands. Direct enable/disable is system-only since
+         Android 13, so the command falls back to the system enable dialog
+         (on) or the Bluetooth settings panel (off). -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- Torch is optional: phones without a flash still install and run. -->
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
     <!-- Launchable apps, for voice "open <app>". No QUERY_ALL_PACKAGES. -->
     <queries>
@@ -163,6 +178,13 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- Voice reminders (v1.5.0): fires from AlarmManager, posts the
+             notification and speaks the reminder. Not exported: only
+             this app's own alarms can trigger it. -->
+        <receiver
+            android:name=".service.ReminderReceiver"
+            android:exported="false" />
 
         <!-- Document picker for the model import (SAF). -->
         <activity

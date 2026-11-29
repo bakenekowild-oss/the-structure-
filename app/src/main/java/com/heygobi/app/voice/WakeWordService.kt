@@ -9,9 +9,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.heygobi.app.HeyGobiApp
@@ -33,10 +37,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.vosk.Model
 import org.vosk.Recognizer
+import kotlin.coroutines.resume
 
 /**
  * Always-on "The Structure" listening.
@@ -533,6 +539,20 @@ class WakeWordService : Service(), VoiceIO {
         // the session ends on its own echo before he can speak.
         val graceUntil = SystemClock.elapsedRealtime() + ECHO_GRACE_MS
         val deadline = System.currentTimeMillis() + timeoutMs
+
+        // v1.5.0: Google's recognizer first — it hears his accent far
+        // better than the tiny Vosk model (the chat mic already proved
+        // this in v1.4.4, where Vosk gave "tied around on" for his words).
+        // Google needs the mic to itself, so the Vosk capture is stopped
+        // first and restarted afterwards. If Google hears nothing or is
+        // unavailable, Vosk listens for the rest of the window, exactly
+        // as before — the echo grace above still applies to either one.
+        val googleText = listenGoogleOnce(deadline)
+        if (!googleText.isNullOrBlank()) {
+            if (SystemClock.elapsedRealtime() >= graceUntil) return googleText
+            // Echo of the prompt: drop it, keep listening on Vosk.
+        }
+
         while (System.currentTimeMillis() < deadline) {
             val text = lastCommandText
             if (!text.isNullOrBlank()) {
@@ -544,6 +564,82 @@ class WakeWordService : Service(), VoiceIO {
         }
         lastCommandText = null
         return null
+    }
+
+    /**
+     * v1.5.0: one-shot Google SpeechRecognizer (en-IN), the same
+     * recognizer the chat mic uses (VoiceInputHelper). Runs until the
+     * [deadlineMs] or until Google returns a result or an error.
+     * Returns the best match, or null. The Vosk capture is stopped
+     * before starting — two mic owners in one app fight — and restarted
+     * in the finally block, so wake listening resumes either way.
+     * Never throws except on cancellation.
+     */
+    private suspend fun listenGoogleOnce(deadlineMs: Long): String? {
+        val remaining = deadlineMs - System.currentTimeMillis()
+        if (remaining <= 1_000L) return null
+        try {
+            capture.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            return withTimeoutOrNull(remaining) { listenOnceGoogle() }
+        } finally {
+            // Restart Vosk capture so the service keeps listening —
+            // unless the service itself is stopping.
+            if (state != State.STOPPED) {
+                try {
+                    capture.start { chunk, length -> onAudioChunk(chunk, length) }
+                } catch (_: Exception) {
+                    Log.e(TAG, "Could not restart mic capture after Google listen")
+                }
+            }
+        }
+    }
+
+    /** Google's cloud recognizer, Indian English ("en-IN"). Null when the service is missing, offline, or heard nothing. */
+    private suspend fun listenOnceGoogle(): String? = withContext(Dispatchers.Main) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this@WakeWordService)) return@withContext null
+        suspendCancellableCoroutine { cont ->
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(this@WakeWordService)
+            var finished = false
+            fun finish(value: String?) {
+                if (finished) return
+                finished = true
+                try {
+                    recognizer.destroy()
+                } catch (_: Exception) {
+                }
+                if (cont.isActive) cont.resume(value)
+            }
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onResults(results: Bundle?) {
+                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    finish(matches?.firstOrNull()?.trim()?.ifEmpty { null })
+                }
+
+                override fun onError(error: Int) = finish(null)
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            try {
+                recognizer.startListening(intent)
+            } catch (_: Exception) {
+                finish(null)
+            }
+            cont.invokeOnCancellation { finish(null) }
+        }
     }
 
     override fun speak(text: String) {
