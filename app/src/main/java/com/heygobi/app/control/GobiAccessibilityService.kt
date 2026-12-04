@@ -1,6 +1,8 @@
 package com.heygobi.app.control
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityService.ScreenshotResult
+import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.accessibilityservice.GestureDescription
 import android.content.ContentValues
 import android.graphics.Bitmap

@@ -1,5 +1,6 @@
 package com.heygobi.app.voice
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,18 +10,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.heygobi.app.HeyGobiApp
 import com.heygobi.app.R
 import com.heygobi.app.audio.AudioCapture
+import com.heygobi.app.audio.GoogleSpeech
 import com.heygobi.app.control.GobiAccessibilityService
 import com.heygobi.app.control.ScreenLockUnlocker
 import com.heygobi.app.data.CommandLogEntity
@@ -31,48 +29,77 @@ import com.heygobi.app.ui.VoiceCommandActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.vosk.Model
 import org.vosk.Recognizer
-import kotlin.coroutines.resume
 
 /**
- * Always-on "The Structure" listening.
+ * Always-on "The Structure" listening — voice pipeline, rebuilt clean.
  *
- * Flow (all on-device, all offline):
- *   1. Vosk listens in grammar mode for "The Structure" (tiny model, low CPU).
- *      "the" is a weak word that Vosk often drops or reduces to "da"/"de",
+ * One session, one job, one explicit phase at a time:
+ *
+ *   IDLE -> VERIFYING -> PASSCODE -> LISTENING -> EXECUTING -> IDLE
+ *
+ *   1. Vosk listens for "The Structure" (tiny offline model, low CPU).
+ *      "the" is a weak word Vosk often drops or reduces to "da"/"de",
  *      so the grammar also accepts "da structure" and the bare word
- *      "structure". Full listening is the recommended mode for the same
- *      reason: the recognizer then hears everything and the app looks for
- *      the phrase in the partial results. "structure" is a common word,
- *      so false wakes are more likely than with a made-up word — the
- *      voiceprint and passcode gates still protect the phone.
+ *      "structure". Full listening is the recommended mode: the
+ *      recognizer hears everything and the app looks for the phrase in
+ *      the partial results. "structure" is a common word, so false wakes
+ *      are more likely than with a made-up word — the voiceprint and
+ *      passcode gates still protect the phone.
  *   2. On wake: the exact wake utterance is taken from the audio ring
  *      buffer and checked against the enrolled voiceprint (ECAPA-TDNN).
- *      A stranger saying the same words is silently ignored — nothing is
- *      spoken, nothing opens.
- *   3. On voice match: the passcode screen appears over the lock screen
- *      and asks for the app passcode.
+ *      A stranger saying the same words is silently ignored — nothing
+ *      is spoken, nothing opens. A near-miss (close to his voice, below
+ *      the threshold) falls back to the passcode instead of dying
+ *      silently — a short wake utterance scores lower than the long
+ *      enrolment samples.
+ *   3. On voice match: the passcode screen appears over the lock screen.
  *   4. On passcode OK: the screen lock is opened with the stored lock
  *      credential (accessibility service), and one voice command is
  *      listened for and executed on the fast local path — never waiting
  *      on the big brain.
- *   5. Back to listening.
+ *   5. The spoken command and its result are recorded in Chat, the
+ *      result is shown, then the service goes back to listening.
  *
- * Battery: the brain stays unloaded while listening; only the small Vosk
- * spotter runs. A partial wake lock is held while the service runs so the
- * phone can wake from screen-off listening — that is the honest cost of
- * "wake from anywhere". Turn the service off from the notification or the
- * app to stop listening.
+ * Echo safety — the bug this rebuild kills: the old pipeline spoke
+ * "Cheppandi" and its own mic heard the echo, ending the session at
+ * once. The old fix was a time guess ("ignore the first 2 seconds of
+ * listening") which breaks when the user speaks fast and fails when
+ * TTS runs long. This pipeline does it by state instead:
+ *   - The "Cheppandi" prompt is NEVER spoken aloud when a screen is
+ *     visible — the panel itself says it. It is spoken only when no
+ *     screen could be shown at all.
+ *   - Every prompt is spoken with speakAndWait: the next step starts
+ *     only after TTS has actually finished.
+ *   - listen() waits for real TTS silence (plus a 400 ms settle for
+ *     the speaker tail / room echo) before the mic opens.
+ *   - While Google's recognizer owns the mic, Vosk chunks are dropped
+ *     at the router, so no recognizer ever hears the other's audio.
+ *
+ * Recognition order: Google en-IN first (it hears his accent far
+ * better than the tiny Vosk model — Vosk once heard "hi ra yela unav"
+ * as "tied around on"), Vosk offline as the fallback, with a 0.30
+ * word-confidence floor so mumbled noise never ends the session as if
+ * it were a command.
+ *
+ * Battery: the brain stays unloaded while listening; only the small
+ * Vosk spotter runs. A partial wake lock is held while the service
+ * runs so the phone can wake from screen-off listening — that is the
+ * honest cost of "wake from anywhere". Turn the service off from the
+ * notification or the app to stop listening.
+ *
+ * Nothing in here may crash the service: any unexpected failure is
+ * logged and the listener goes back to listening instead of killing
+ * the app.
  */
 class WakeWordService : Service(), VoiceIO {
 
@@ -83,22 +110,29 @@ class WakeWordService : Service(), VoiceIO {
         const val ACTION_STOP = "com.heygobi.app.STOP_LISTENING"
         const val PASSCODE_TIMEOUT_MS = 30_000L
         const val COMMAND_TIMEOUT_MS = 12_000L
+        // CommandEngine's yes/no confirmations listen on this window.
         const val CONFIRM_TIMEOUT_MS = 8_000L
-        // v1.4: a wake whose voice is CLOSE to his (score >= this) falls
-        // back to the passcode instead of dying silently — a short wake
-        // utterance scores lower than the long enrolment samples, so a
-        // near-miss is almost always him. Far below this it is noise or
-        // a stranger and stays a silent reject. At most one fallback
-        // prompt per cooldown so a TV cannot spam passcode screens.
+        // A wake whose voice is CLOSE to his (score >= this) falls back
+        // to the passcode instead of dying silently. Far below this it
+        // is noise or a stranger and stays a silent reject. At most one
+        // fallback prompt per cooldown so a TV cannot spam passcode
+        // screens.
         private const val FALLBACK_MIN_SCORE = 0.40f
         private const val FALLBACK_COOLDOWN_MS = 30_000L
-        // v1.4.1: the mic hears the app's own "Cheppandi" prompt — ignore
-        // anything recognised in this window after listening starts, or
-        // the session ends on its own echo before he can speak.
-        private const val ECHO_GRACE_MS = 2_000L
-        // v1.4.4: word-level confidence floor for a command final — below
+        // Word-level confidence floor for a Vosk command final — below
         // this, Vosk mumbled noise, not his words; keep listening.
         private const val MIN_COMMAND_CONFIDENCE = 0.30f
+        // Same utterance's final + partial must not wake twice.
+        private const val WAKE_DEBOUNCE_MS = 1_500L
+        // Settle after TTS ends before the mic opens (speaker tail).
+        private const val TTS_SETTLE_MS = 400L
+        // Longest listen() waits for TTS silence; never hangs past this.
+        private const val TTS_QUIET_TIMEOUT_MS = 3_000L
+        // Longest Google gets inside one listen window; the rest stays
+        // for the Vosk fallback.
+        private const val GOOGLE_MAX_MS = 7_000L
+        // How long the result stays visible before the session closes.
+        private const val RESULT_SHOW_MS = 1_500L
 
         fun start(context: Context) {
             val intent = Intent(context, WakeWordService::class.java)
@@ -115,7 +149,8 @@ class WakeWordService : Service(), VoiceIO {
             private set
     }
 
-    private enum class State { LISTENING, VERIFYING, WAITING_PASSCODE, COMMAND, STOPPED }
+    /** One phase at a time; the audio router follows this, never a timer. */
+    private enum class Phase { IDLE, VERIFYING, PASSCODE, LISTENING, EXECUTING, STOPPED }
 
     private lateinit var app: HeyGobiApp
     private lateinit var capture: AudioCapture
@@ -126,17 +161,21 @@ class WakeWordService : Service(), VoiceIO {
     private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile
-    private var state = State.LISTENING
+    private var phase = Phase.IDLE
 
     @Volatile
     private var lastCommandText: String? = null
 
-    @Volatile
+    private var lastWakeMs: Long = 0L
     private var lastFallbackPromptMs: Long = 0L
+    private var lastLiveHeard: String? = null
 
-    // v1.4.3: the floating voice panel over other apps (null when the
-    // full-screen activity is used instead, or no panel is showing).
+    /** True while Google's recognizer owns the mic; Vosk chunks are dropped. */
+    @Volatile
+    private var googleActive = false
+
     private var voiceOverlay: VoiceOverlay? = null
+    private var sessionJob: Job? = null
 
     private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
@@ -170,8 +209,13 @@ class WakeWordService : Service(), VoiceIO {
     }
 
     override fun onDestroy() {
-        state = State.STOPPED
+        phase = Phase.STOPPED
         isRunning = false
+        sessionJob?.cancel()
+        sessionJob = null
+        voiceOverlay?.hide()
+        voiceOverlay?.release()
+        voiceOverlay = null
         try {
             capture.stop()
         } catch (_: Exception) {
@@ -211,7 +255,7 @@ class WakeWordService : Service(), VoiceIO {
             return
         }
         recognizer = vosk.createRecognizer(model!!, wakeGrammar())
-        state = State.LISTENING
+        phase = Phase.IDLE
         val started = capture.start { chunk, length ->
             onAudioChunk(chunk, length)
         }
@@ -224,28 +268,53 @@ class WakeWordService : Service(), VoiceIO {
     /**
      * Grammar for wake listening. Null means the full language model
      * (full-listening mode): the recognizer hears everything and the app
-     * looks for the phrase in the results. Full listening is the default
-     * since v1.3: "the" is a weak word that Vosk often drops or mumbles,
-     * so it is the reliable mode for "The Structure".
+     * looks for the phrase in the results. Full listening is the default:
+     * "the" is a weak word that Vosk often drops or mumbles, so it is
+     * the reliable mode for "The Structure".
      */
     private fun wakeGrammar(): String? {
         val mode = app.secureStore.getString(SecureStore.KEY_WAKE_MODE, "full")
         return if (mode == "full") null else com.heygobi.app.audio.VoskManager.WAKE_GRAMMAR
     }
 
+    /** Full language graph for command listening: hear everything. */
+    private fun setCommandGrammar() {
+        try {
+            recognizer?.setGrammar("[]")
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Back to the wake grammar (or the full graph in full-listening mode). */
+    private fun setWakeGrammar() {
+        try {
+            recognizer?.setGrammar(wakeGrammar() ?: "[]")
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun feed(recognizer: Recognizer, chunk: ShortArray, length: Int): Boolean =
+        try {
+            app.voskManager.feed(recognizer, chunk, length)
+        } catch (_: Exception) {
+            false
+        }
+
+    /**
+     * The single audio router. Every chunk goes through the current
+     * phase — nothing is fed on a timer, and nothing is fed while
+     * Google owns the mic. The ring buffer inside AudioCapture keeps
+     * recording regardless, so the wake utterance is always available
+     * for speaker verification.
+     */
     private fun onAudioChunk(chunk: ShortArray, length: Int) {
+        if (googleActive) return
         val rec = recognizer ?: return
-        when (state) {
-            State.LISTENING -> {
-                val vosk = app.voskManager
-                val finalReady = try {
-                    vosk.feed(rec, chunk, length)
-                } catch (_: Exception) {
-                    false
-                }
-                if (finalReady) {
-                    val text = vosk.finalText(rec)
-                    if (vosk.containsWakeWord(text)) onWakeDetected()
+        val vosk = app.voskManager
+        when (phase) {
+            Phase.IDLE -> {
+                if (feed(rec, chunk, length)) {
+                    if (vosk.containsWakeWord(vosk.finalText(rec))) onWakeDetected()
                 } else {
                     val partial = vosk.partialText(rec)
                     if (partial.isNotBlank() && vosk.containsWakeWord(partial)) {
@@ -253,26 +322,27 @@ class WakeWordService : Service(), VoiceIO {
                     }
                 }
             }
-            State.COMMAND -> {
-                val vosk = app.voskManager
-                val finalReady = try {
-                    vosk.feed(rec, chunk, length)
-                } catch (_: Exception) {
-                    false
-                }
-                if (finalReady) {
+            Phase.LISTENING, Phase.EXECUTING -> {
+                if (feed(rec, chunk, length)) {
                     val parsed = vosk.parseFinalResult(vosk.finalResult(rec))
-                    // v1.4.4: word-level confidence — a mumbled fragment
-                    // (noise, echo) must never end the session as if it
-                    // were his command; keep listening instead.
-                    if (parsed.avgConfidence >= MIN_COMMAND_CONFIDENCE) {
+                    if (parsed.avgConfidence >= MIN_COMMAND_CONFIDENCE &&
+                        parsed.text.isNotBlank()
+                    ) {
                         lastCommandText = parsed.text.trim()
+                    }
+                } else if (phase == Phase.LISTENING) {
+                    // Live heard text for the panel — partials only,
+                    // and only during the main command listen.
+                    val partial = vosk.partialText(rec)
+                    if (partial.isNotBlank() && partial != lastLiveHeard) {
+                        lastLiveHeard = partial
+                        SessionState.setLiveHeard(partial)
                     }
                 }
             }
             else -> {
-                // While verifying / waiting for the passcode, keep feeding
-                // nothing: the ring buffer still records for later use.
+                // VERIFYING / PASSCODE: feed nothing; the ring buffer
+                // still records for later use.
             }
         }
     }
@@ -282,94 +352,81 @@ class WakeWordService : Service(), VoiceIO {
     // ------------------------------------------------------------------
 
     private fun onWakeDetected() {
-        if (state != State.LISTENING) return
-        state = State.VERIFYING
-        serviceScope.launch {
-            handleWake()
+        if (phase != Phase.IDLE) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastWakeMs < WAKE_DEBOUNCE_MS) return
+        lastWakeMs = now
+        phase = Phase.VERIFYING
+        sessionJob = serviceScope.launch {
+            try {
+                runWakeSession()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Wake session failed", e)
+            } finally {
+                endSession()
+            }
         }
     }
 
     /**
-     * Wake -> verify -> passcode -> command. Nothing in here may crash
-     * the service: any unexpected failure is logged and the listener
-     * goes back to listening instead of killing the app. (v1.3: the app
-     * used to close itself on wake.)
-     *
-     * v1.4: a near-miss voice (close to his, below the threshold) no
-     * longer dies silently — it falls back to the passcode, so a
-     * finicky voiceprint can never lock him out of his own phone. The
-     * score is written into the command log so Settings shows WHY a
-     * wake was rejected (e.g. "voice_rejected (0.58/0.55)").
+     * Wake -> verify -> passcode -> command. One job, straight down:
+     * every exit returns, and the finally block in the caller closes
+     * the session. A near-miss voice (close to his, below the
+     * threshold) falls back to the passcode, so a finicky voiceprint
+     * can never lock him out of his own phone. The score is written
+     * into the command log so Settings shows WHY a wake was rejected
+     * (e.g. "voice_rejected (0.58/0.55)").
      */
-    private suspend fun handleWake() {
-        try {
-            val verifier = app.speakerVerifier
-            if (!verifier.isEnrolled()) {
-                speak("Voice enrolment cheyyaledhu. App lo setup complete cheyyandi.")
-                backToListening()
-                return
-            }
-            // The wake utterance itself is the verification sample.
-            val pcm = withContext(Dispatchers.Default) { capture.recentAudio(SpeakerVerifier.VERIFY_SECONDS) }
-            val score = withContext(Dispatchers.Default) { verifier.verify(pcm) }
-            if (score < 0) {
-                // Verification itself failed (model/audio error): the
-                // voice gate cannot judge, so the passcode decides.
-                Log.w(TAG, "Voice verification unavailable (score=$score)")
-                if (!app.passcodeManager.hasPasscode()) {
-                    Log.i(TAG, "No passcode set — skipping passcode gate")
-                    onPasscodeOk()
-                } else if (offerPasscodeFallback("Voice check avvaledhu — passcode cheppandi")) {
-                    onPasscodeOk()
-                } else {
-                    backToListening()
-                }
-                return
-            }
-            if (!verifier.isMatch(score)) {
-                // Log the score so the reason is visible in Settings.
-                val scoreText = "%.2f".format(score) + "/" + "%.2f".format(verifier.threshold())
-                Log.w(TAG, "Voice rejected (score=$score)")
-                app.database.commandLogDao().insert(
-                    CommandLogEntity(
-                        command = "wake",
-                        action = "voice_rejected ($scoreText)",
-                        timestamp = System.currentTimeMillis(),
-                        success = false
-                    )
-                )
-                if (score >= FALLBACK_MIN_SCORE &&
-                    offerPasscodeFallback("Voice sarigga match kaledhu — passcode cheppandi")
-                ) {
-                    onPasscodeOk()
-                } else {
-                    // Far from his voice: stranger or noise. Say nothing,
-                    // open nothing.
-                    backToListening()
-                }
-                return
-            }
-            Log.i(TAG, "Voice verified (score=$score)")
-            // No passcode set: the gate can neither pass nor fail, so
-            // skip it cleanly instead of showing a gate that can never
-            // open. (v1.3 wake-crash guard.)
-            if (!app.passcodeManager.hasPasscode()) {
-                Log.i(TAG, "No passcode set — skipping passcode gate")
-                onPasscodeOk()
-                return
-            }
-            if (awaitPasscode()) {
-                onPasscodeOk()
-            } else {
-                backToListening()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Nothing in activation may kill the app: log and listen again.
-            Log.e(TAG, "Wake handling failed", e)
-            backToListening()
+    private suspend fun runWakeSession() {
+        val verifier = app.speakerVerifier
+        if (!verifier.isEnrolled()) {
+            app.ttsEngine.speakAndWait("Voice enrolment cheyyaledhu. App lo setup complete cheyyandi.")
+            return
         }
+        // The wake utterance itself is the verification sample.
+        val pcm = withContext(Dispatchers.Default) { capture.recentAudio(SpeakerVerifier.VERIFY_SECONDS) }
+        val score = withContext(Dispatchers.Default) { verifier.verify(pcm) }
+        if (score < 0) {
+            // Verification itself failed (model/audio error): the voice
+            // gate cannot judge, so the passcode decides.
+            Log.w(TAG, "Voice verification unavailable (score=$score)")
+            if (!app.passcodeManager.hasPasscode()) {
+                enterCommandSession()
+            } else if (offerPasscodeFallback("Voice check avvaledhu — passcode cheppandi")) {
+                enterCommandSession()
+            }
+            return
+        }
+        if (!verifier.isMatch(score)) {
+            val scoreText = "%.2f".format(score) + "/" + "%.2f".format(verifier.threshold())
+            Log.w(TAG, "Voice rejected (score=$score)")
+            app.database.commandLogDao().insert(
+                CommandLogEntity(
+                    command = "wake",
+                    action = "voice_rejected ($scoreText)",
+                    timestamp = System.currentTimeMillis(),
+                    success = false
+                )
+            )
+            if (score >= FALLBACK_MIN_SCORE &&
+                offerPasscodeFallback("Voice sarigga match kaledhu — passcode cheppandi")
+            ) {
+                enterCommandSession()
+            }
+            // Far from his voice: stranger or noise. Say nothing,
+            // open nothing.
+            return
+        }
+        Log.i(TAG, "Voice verified (score=$score)")
+        // No passcode set: the gate can neither pass nor fail, so skip
+        // it cleanly instead of showing a gate that can never open.
+        if (!app.passcodeManager.hasPasscode()) {
+            enterCommandSession()
+            return
+        }
+        if (awaitPasscode()) enterCommandSession()
     }
 
     /**
@@ -390,11 +447,15 @@ class WakeWordService : Service(), VoiceIO {
      * Shows the passcode screen and waits for the result. True only on
      * a correct passcode; false on a wrong one, timeout, or any failure
      * to open the screen.
+     *
+     * The prompt is spoken with speakAndWait BEFORE the screen opens:
+     * no TTS may be running when the screen appears, so the spoken
+     * prompt can never leak into a microphone that is listening.
      */
     private suspend fun awaitPasscode(prompt: String = "Passcode cheppandi"): Boolean {
-        state = State.WAITING_PASSCODE
+        phase = Phase.PASSCODE
         SessionState.resetPasscodeResult()
-        speak(prompt)
+        app.ttsEngine.speakAndWait(prompt)
         val passIntent = Intent(this, PasscodeActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -410,60 +471,55 @@ class WakeWordService : Service(), VoiceIO {
         return when (result) {
             SessionState.PasscodeResult.OK -> true
             SessionState.PasscodeResult.FAILED -> {
-                speak("Passcode thappu")
+                app.ttsEngine.speakAndWait("Passcode thappu")
                 false
             }
             else -> false // timeout or null
         }
     }
 
-    private suspend fun onPasscodeOk() {
-        try {
-            // Open the screen lock with the stored credential, if locked.
-            val keyguard = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
-            if (keyguard.isKeyguardLocked) {
-                val acc = GobiAccessibilityService.instance
-                if (acc == null) {
-                    speak("Accessibility service off ga undhi. Settings lo The Structure on cheyyandi.")
-                    backToListening()
-                    return
-                }
-                // A missing credential is a clean false, never a crash:
-                // the unlocker returns false and the user unlocks by hand.
-                val unlocked = withContext(Dispatchers.Default) {
-                    try {
-                        ScreenLockUnlocker.unlock(acc, app.secureStore)
-                    } catch (_: Exception) {
-                        false
-                    }
-                }
-                if (!unlocked) {
-                    speak("Screen lock open avvaledhu. Meere unlock cheyyandi.")
-                    backToListening()
-                    return
+    /**
+     * Passcode passed: unlock the screen lock, show the command UI,
+     * listen once, run it, record it, show the result. Returns when
+     * the session is over; the caller's finally block closes it.
+     */
+    private suspend fun enterCommandSession() {
+        val keyguard = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        if (keyguard.isKeyguardLocked) {
+            val acc = GobiAccessibilityService.instance
+            if (acc == null) {
+                app.ttsEngine.speakAndWait("Accessibility service off ga undhi. Settings lo The Structure on cheyyandi.")
+                return
+            }
+            // A missing credential is a clean false, never a crash:
+            // the unlocker returns false and the user unlocks by hand.
+            val unlocked = withContext(Dispatchers.Default) {
+                try {
+                    ScreenLockUnlocker.unlock(acc, app.secureStore)
+                } catch (_: Exception) {
+                    false
                 }
             }
-            state = State.COMMAND
-            // v1.4: reset the command UI so the panel shows a fresh
-            // session, and mark it listening so the panel stays up.
-            SessionState.resetCommandUi()
-            SessionState.setCommandListening(true)
-            // v1.4.3: the voice panel floats OVER whatever app he is using
-            // (the overlay permission, Setup step 12) — no full-screen
-            // takeover. If the overlay is not allowed, fall back to the
-            // full-screen voice-command activity.
-            val overlay = VoiceOverlay(this)
-            val overlayShown = if (overlay.isAvailable()) {
-                overlay.show()
-                voiceOverlay = overlay
-                true
-            } else {
-                false
+            if (!unlocked) {
+                app.ttsEngine.speakAndWait("Screen lock open avvaledhu. Meere unlock cheyyandi.")
+                return
             }
-            // v1.4.2: the panel itself says "Cheppandi, Guruvu garu" —
-            // speaking it aloud too only feeds the mic its own echo.
-            // Speak it only when nothing could be shown at all.
-            val screenOpened = overlayShown || try {
+        }
+        phase = Phase.LISTENING
+        SessionState.resetSession()
+        SessionState.setCommandListening(true)
+        lastLiveHeard = null
+        // The voice panel floats OVER whatever app he is using (the
+        // overlay permission, Setup step 12) — no full-screen takeover.
+        // If the overlay is not allowed, fall back to the full-screen
+        // voice-command activity.
+        val overlay = VoiceOverlay(this)
+        val uiShown = if (overlay.isAvailable()) {
+            overlay.show()
+            voiceOverlay = overlay
+            true
+        } else {
+            try {
                 startActivity(Intent(this, VoiceCommandActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 })
@@ -472,173 +528,123 @@ class WakeWordService : Service(), VoiceIO {
                 Log.e(TAG, "Could not open voice-command screen", e)
                 false
             }
-            if (!screenOpened) speak("Cheppandi")
-            val text = listen(COMMAND_TIMEOUT_MS)
-            if (text.isNullOrBlank()) {
-                backToListening()
-                return
-            }
-            SessionState.setCommandHeard(text)
-            val resultText = try {
-                withContext(Dispatchers.Default) {
-                    commandEngine.handleWithResult(text)
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "command failed", e)
-                "Sorry, aa pani cheyyalekapoyanu."
-            }
-            // v1.4.3: the spoken command and its result are recorded in
-            // Chat — the chat is the record of what the voice assistant did.
-            try {
-                app.chatRepository.recordVoiceExchange(text, resultText)
-            } catch (e: Exception) {
-                Log.e(TAG, "Could not record voice exchange in chat", e)
-            }
-            SessionState.setCommandResult(resultText.take(140))
-            // Let him see the result before the panel closes.
-            delay(1500)
-            backToListening()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Command after passcode failed", e)
-            backToListening()
         }
+        // The panel itself says "Cheppandi, Guruvu garu" — speaking it
+        // aloud too only feeds the mic its own echo. Speak it only when
+        // nothing could be shown at all.
+        if (!uiShown) app.ttsEngine.speakAndWait("Cheppandi")
+        val text = listen(COMMAND_TIMEOUT_MS)
+        if (text.isNullOrBlank()) return
+        phase = Phase.EXECUTING
+        SessionState.setCommandHeard(text)
+        SessionState.setLiveHeard(null)
+        val resultText = try {
+            withContext(Dispatchers.Default) {
+                commandEngine.handleWithResult(text)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "command failed", e)
+            "Sorry, aa pani cheyyalekapoyanu."
+        }
+        // The spoken command and its result are recorded in Chat — the
+        // chat is the record of what the voice assistant did.
+        try {
+            app.chatRepository.recordVoiceExchange(text, resultText)
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not record voice exchange in chat", e)
+        }
+        SessionState.setCommandResult(resultText.take(140))
+        // Let him see the result before the panel closes.
+        delay(RESULT_SHOW_MS)
     }
 
-    private fun backToListening() {
-        state = State.LISTENING
+    /**
+     * Closes the session and returns to wake listening. Idempotent:
+     * safe to call twice (the caller's finally block always calls it).
+     */
+    private fun endSession() {
+        phase = Phase.IDLE
         lastCommandText = null
-        // v1.4.3: hide the floating voice panel, if it is showing.
+        lastLiveHeard = null
         voiceOverlay?.hide()
         voiceOverlay = null
-        // v1.4: closes the voice-command screen, if it is open.
         SessionState.setCommandListening(false)
-        try {
-            // "[]" resets the recognizer to its default (full) graph;
-            // a grammar string re-arms grammar mode.
-            recognizer?.setGrammar(wakeGrammar() ?: "[]")
-        } catch (_: Exception) {
-        }
+        SessionState.setLiveHeard(null)
+        setWakeGrammar()
     }
 
     // ------------------------------------------------------------------
     // VoiceIO (used by the command engine for confirmations)
     // ------------------------------------------------------------------
 
+    /**
+     * Waits for one spoken utterance and returns the recognised text,
+     * or null on timeout.
+     *
+     * Order of operations, and why:
+     *   1. Echo gate: wait for real TTS silence (plus a 400 ms settle)
+     *      before the mic opens. Nothing recognised here can be the
+     *      app's own voice, because the app is not speaking.
+     *   2. Google en-IN first — it hears his accent far better than
+     *      the tiny Vosk model. Google gets a capped share of the
+     *      window so a slow network cannot eat the whole listen.
+     *   3. Vosk offline fallback for the rest of the window, with the
+     *      0.30 confidence floor: mumbled noise never ends the session
+     *      as if it were his command.
+     * Works from any phase: the command engine's yes/no confirmations
+     * call this while EXECUTING, and they get the same echo gate.
+     */
     override suspend fun listen(timeoutMs: Long): String? {
         lastCommandText = null
-        try {
-            // "[]" = default (full) graph: hear everything, return the text.
-            recognizer?.setGrammar("[]")
-        } catch (_: Exception) {
-        }
-        // v1.4.1: the mic hears the app's OWN voice — the "Cheppandi"
-        // prompt it just spoke. Anything recognised in the first two
-        // seconds is that echo, not him: drop it and keep waiting, or
-        // the session ends on its own echo before he can speak.
-        val graceUntil = SystemClock.elapsedRealtime() + ECHO_GRACE_MS
+        lastLiveHeard = null
+        SessionState.setLiveHeard(null)
+        app.ttsEngine.awaitQuiet(TTS_SETTLE_MS, TTS_QUIET_TIMEOUT_MS)
         val deadline = System.currentTimeMillis() + timeoutMs
-
-        // v1.5.0: Google's recognizer first — it hears his accent far
-        // better than the tiny Vosk model (the chat mic already proved
-        // this in v1.4.4, where Vosk gave "tied around on" for his words).
-        // Google needs the mic to itself, so the Vosk capture is stopped
-        // first and restarted afterwards. If Google hears nothing or is
-        // unavailable, Vosk listens for the rest of the window, exactly
-        // as before — the echo grace above still applies to either one.
-        val googleText = listenGoogleOnce(deadline)
-        if (!googleText.isNullOrBlank()) {
-            if (SystemClock.elapsedRealtime() >= graceUntil) return googleText
-            // Echo of the prompt: drop it, keep listening on Vosk.
-        }
-
-        while (System.currentTimeMillis() < deadline) {
-            val text = lastCommandText
-            if (!text.isNullOrBlank()) {
-                lastCommandText = null
-                if (SystemClock.elapsedRealtime() >= graceUntil) return text
-                // Echo of the prompt: drop it, keep listening.
+        val googleBudget = minOf(GOOGLE_MAX_MS, (timeoutMs - 3_000L).coerceAtLeast(2_000L))
+        val googleText = listenGoogleOnce(googleBudget)
+        if (!googleText.isNullOrBlank()) return googleText
+        setCommandGrammar()
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                val text = lastCommandText
+                if (!text.isNullOrBlank()) {
+                    lastCommandText = null
+                    return text
+                }
+                delay(100)
             }
-            delay(100)
+        } finally {
+            setWakeGrammar()
+            SessionState.setLiveHeard(null)
         }
         lastCommandText = null
         return null
     }
 
     /**
-     * v1.5.0: one-shot Google SpeechRecognizer (en-IN), the same
-     * recognizer the chat mic uses (VoiceInputHelper). Runs until the
-     * [deadlineMs] or until Google returns a result or an error.
-     * Returns the best match, or null. The Vosk capture is stopped
-     * before starting — two mic owners in one app fight — and restarted
-     * in the finally block, so wake listening resumes either way.
-     * Never throws except on cancellation.
+     * One-shot Google listen. Google's recognizer opens the mic itself,
+     * so our own capture is stopped first and restarted afterwards —
+     * the wake listener resumes either way. Never throws except on
+     * cancellation.
      */
-    private suspend fun listenGoogleOnce(deadlineMs: Long): String? {
-        val remaining = deadlineMs - System.currentTimeMillis()
-        if (remaining <= 1_000L) return null
+    private suspend fun listenGoogleOnce(budgetMs: Long): String? {
+        if (budgetMs <= 1_000L) return null
+        googleActive = true
         try {
             capture.stop()
         } catch (_: Exception) {
         }
         try {
-            return withTimeoutOrNull(remaining) { listenOnceGoogle() }
+            return withTimeoutOrNull(budgetMs) { GoogleSpeech.listenOnce(this) }
         } finally {
-            // Restart Vosk capture so the service keeps listening —
-            // unless the service itself is stopping.
-            if (state != State.STOPPED) {
+            googleActive = false
+            if (phase != Phase.STOPPED) {
                 try {
                     capture.start { chunk, length -> onAudioChunk(chunk, length) }
                 } catch (_: Exception) {
                     Log.e(TAG, "Could not restart mic capture after Google listen")
                 }
             }
-        }
-    }
-
-    /** Google's cloud recognizer, Indian English ("en-IN"). Null when the service is missing, offline, or heard nothing. */
-    private suspend fun listenOnceGoogle(): String? = withContext(Dispatchers.Main) {
-        if (!SpeechRecognizer.isRecognitionAvailable(this@WakeWordService)) return@withContext null
-        suspendCancellableCoroutine { cont ->
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(this@WakeWordService)
-            var finished = false
-            fun finish(value: String?) {
-                if (finished) return
-                finished = true
-                try {
-                    recognizer.destroy()
-                } catch (_: Exception) {
-                }
-                if (cont.isActive) cont.resume(value)
-            }
-            recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onResults(results: Bundle?) {
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    finish(matches?.firstOrNull()?.trim()?.ifEmpty { null })
-                }
-
-                override fun onError(error: Int) = finish(null)
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onPartialResults(partialResults: Bundle?) {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            }
-            try {
-                recognizer.startListening(intent)
-            } catch (_: Exception) {
-                finish(null)
-            }
-            cont.invokeOnCancellation { finish(null) }
         }
     }
 

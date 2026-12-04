@@ -28,16 +28,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.heygobi.app.HeyGobiApp
 import com.heygobi.app.voice.SessionState
 
 /**
- * The voice-command screen (v1.4).
+ * The voice-command screen.
  *
  * After "The Structure" wakes the phone and the passcode passes, the
  * service opens this screen over the lock screen so the user SEES the
- * app listening, what it heard, and the result — instead of staring at
- * the Setup screen wondering whether anything is happening. The screen
- * closes itself when the service goes back to listening.
+ * app listening, what it heard live, and the result — instead of
+ * staring at a Setup screen wondering whether anything is happening.
+ * The screen closes itself when the service goes back to listening.
+ * (Used only when the floating overlay permission is not granted; the
+ * overlay is the normal path.)
  */
 class VoiceCommandActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +48,7 @@ class VoiceCommandActivity : ComponentActivity() {
         setContent {
             HeyGobiTheme {
                 val listening by SessionState.commandListening.collectAsState()
+                val liveHeard by SessionState.liveHeard.collectAsState()
                 val heard by SessionState.commandHeard.collectAsState()
                 val result by SessionState.commandResult.collectAsState()
 
@@ -95,6 +99,19 @@ class VoiceCommandActivity : ComponentActivity() {
                                 textAlign = TextAlign.Center
                             )
                         }
+                        liveHeard != null -> {
+                            Text(
+                                "…$liveHeard",
+                                style = MaterialTheme.typography.titleLarge,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Vinipisthunnanu…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                         else -> {
                             Text(
                                 "Vinipisthunnanu…",
@@ -110,7 +127,19 @@ class VoiceCommandActivity : ComponentActivity() {
                         }
                     }
                     Spacer(Modifier.height(32.dp))
-                    OutlinedButton(onClick = { finish() }) {
+                    OutlinedButton(onClick = {
+                        // Fast Stop — Aapu cancels the running skill,
+                        // stops speech and stops the on-device brain, then
+                        // closes this screen. It is the in-flight stop:
+                        // while a command runs, the service is not
+                        // listening, so a spoken "Stop" is only heard on
+                        // the next turn.
+                        try {
+                            (application as HeyGobiApp).jarvisRunner.cancelCurrent()
+                        } catch (_: Exception) {
+                        }
+                        finish()
+                    }) {
                         Text("Aapu", fontSize = 16.sp)
                     }
                 }
