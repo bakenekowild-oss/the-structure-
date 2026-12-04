@@ -635,7 +635,7 @@ class WakeWordService : Service(), VoiceIO {
         } catch (_: Exception) {
         }
         try {
-            return withTimeoutOrNull(budgetMs) { GoogleSpeech.listenOnce(this) }
+            return withTimeoutOrNull(budgetMs) { GoogleSpeech.listenOnce(this@WakeWordService) }
         } finally {
             googleActive = false
             if (phase != Phase.STOPPED) {
