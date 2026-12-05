@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityService.ScreenshotResult
 import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.accessibilityservice.GestureDescription
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -22,17 +23,26 @@ import java.util.Locale
 /**
  * The Structure's hands on the screen.
  *
- * The user enables this once in Settings → Accessibility → The Structure.
- * Through it the app can tap, scroll, type into fields, press back/home,
- * and enter the screen-lock PIN/password/pattern — all driven by his voice
- * only, after the voice lock and the passcode gate.
+ * The user enables this once in Settings -> Accessibility -> The Structure.
+ * Through it the app can tap, swipe, scroll, type into the focused field,
+ * press back/home/recents, take a screenshot into the Gallery, and enter
+ * the screen-lock PIN / password / pattern — all driven by his verified
+ * voice only, after the voice lock and the passcode gate.
  *
- * The service never reads the screen for any other purpose and never
- * uploads anything. All work is on-device.
+ * The service never watches the screen on its own: onAccessibilityEvent
+ * is intentionally empty. Window content is read only when the command
+ * engine asks for it (screen summary, finding a button to tap), and
+ * nothing is ever uploaded anywhere. All work is on-device.
+ *
+ * NOTE: ScreenshotResult and TakeScreenshotCallback are nested classes
+ * of AccessibilityService and MUST be imported explicitly (see imports
+ * above). Without those two imports the build fails with unresolved
+ * references in takeScreenshotToGallery.
  */
 class GobiAccessibilityService : AccessibilityService() {
 
     companion object {
+        /** The live service, or null while it is disabled / not yet bound. */
         @Volatile
         var instance: GobiAccessibilityService? = null
             private set
@@ -43,7 +53,7 @@ class GobiAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
+    override fun onUnbind(intent: Intent?): Boolean {
         instance = null
         return super.onUnbind(intent)
     }
@@ -54,8 +64,7 @@ class GobiAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No passive listening: the service only acts when the command
-        // engine asks it to. Window state is read on demand.
+        // No passive listening: the service only acts when asked.
     }
 
     override fun onInterrupt() {}
@@ -64,59 +73,58 @@ class GobiAccessibilityService : AccessibilityService() {
     // Gestures
     // ------------------------------------------------------------------
 
-    /** Single tap at screen coordinates. */
+    /** One quick tap at screen coordinates. */
     fun tapAt(x: Float, y: Float): Boolean {
         val path = Path().apply {
             moveTo(x, y)
             lineTo(x, y)
         }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 10))
-            .build()
-        return dispatchGesture(gesture, null, null)
+        return dispatchStroke(path, durationMs = 10L)
     }
 
-    /** Swipe from (x1,y1) to (x2,y2) over [durationMs]. Used for scroll and pattern unlock. */
+    /** A straight swipe from one point to another. Used for scroll and drag. */
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300L): Boolean {
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
-            .build()
-        return dispatchGesture(gesture, null, null)
+        return dispatchStroke(path, durationMs)
     }
 
-    /** Swipe through a list of points in one continuous gesture (pattern unlock). */
+    /** One continuous swipe through several points (pattern unlock). */
     fun swipeThrough(points: List<Pair<Float, Float>>, durationMs: Long = 600L): Boolean {
         if (points.size < 2) return false
         val path = Path().apply {
             moveTo(points[0].first, points[0].second)
             for (i in 1 until points.size) lineTo(points[i].first, points[i].second)
         }
+        return dispatchStroke(path, durationMs)
+    }
+
+    private fun dispatchStroke(path: Path, durationMs: Long): Boolean {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
         return dispatchGesture(gesture, null, null)
     }
 
-    /** Scroll the current screen up or down. */
+    /** Scrolls the current screen. Down = content moves up, like a finger flick. */
     fun scroll(down: Boolean): Boolean {
         val metrics = resources.displayMetrics
-        val cx = metrics.widthPixels / 2f
-        val top = metrics.heightPixels * 0.3f
-        val bottom = metrics.heightPixels * 0.75f
-        return if (down) swipe(cx, bottom, cx, top) else swipe(cx, top, cx, bottom)
+        val centreX = metrics.widthPixels / 2f
+        val nearTop = metrics.heightPixels * 0.3f
+        val nearBottom = metrics.heightPixels * 0.75f
+        return if (down) swipe(centreX, nearBottom, centreX, nearTop)
+        else swipe(centreX, nearTop, centreX, nearBottom)
     }
 
     // ------------------------------------------------------------------
-    // Screenshot (v1.6.0)
+    // Screenshot
     // ------------------------------------------------------------------
 
     /**
      * Captures the screen (AccessibilityService.takeScreenshot, API 30+)
-     * and saves it as a PNG in Pictures / The Structure, so it appears
+     * and saves it as a PNG in Pictures / The Structure, so it shows up
      * in the Gallery. Calls [onDone] with (true, file name) on success
      * or (false, null) on any failure — the caller speaks the result.
      * No storage permission is needed: MediaStore owns the file.
@@ -138,11 +146,11 @@ class GobiAccessibilityService : AccessibilityService() {
                             onDone(false, null)
                             return@TakeScreenshotCallback
                         }
-                        val name = "screenshot-" +
+                        val fileName = "screenshot-" +
                             SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) +
                             ".png"
                         val values = ContentValues().apply {
-                            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                             put(
                                 MediaStore.Images.Media.RELATIVE_PATH,
@@ -164,7 +172,7 @@ class GobiAccessibilityService : AccessibilityService() {
                         values.clear()
                         values.put(MediaStore.Images.Media.IS_PENDING, 0)
                         contentResolver.update(uri, values, null, null)
-                        onDone(true, name)
+                        onDone(true, fileName)
                     } catch (_: Exception) {
                         onDone(false, null)
                     }
@@ -183,18 +191,18 @@ class GobiAccessibilityService : AccessibilityService() {
 
     /** Depth-first search for the first node matching [predicate]. */
     fun findNode(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-        val root = root() ?: return null
-        return findNodeRecursive(root, predicate)
+        val rootNode = root() ?: return null
+        return searchTree(rootNode, predicate)
     }
 
-    private fun findNodeRecursive(
+    private fun searchTree(
         node: AccessibilityNodeInfo,
         predicate: (AccessibilityNodeInfo) -> Boolean
     ): AccessibilityNodeInfo? {
         if (predicate(node)) return node
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findNodeRecursive(child, predicate)
+            val found = searchTree(child, predicate)
             if (found != null) return found
             child.recycle()
         }
@@ -202,14 +210,16 @@ class GobiAccessibilityService : AccessibilityService() {
     }
 
     fun findNodeByText(text: String): AccessibilityNodeInfo? {
-        val root = root() ?: return null
-        val nodes = root.findAccessibilityNodeInfosByText(text)
-        val match = nodes.firstOrNull()
-        nodes.forEach { if (it != match) it.recycle() }
-        return match ?: findNode { it.text?.toString()?.contains(text, ignoreCase = true) == true }
+        val rootNode = root() ?: return null
+        val matches = rootNode.findAccessibilityNodeInfosByText(text)
+        val first = matches.firstOrNull()
+        matches.forEach { if (it !== first) it.recycle() }
+        return first ?: findNode {
+            it.text?.toString()?.contains(text, ignoreCase = true) == true
+        }
     }
 
-    /** Clicks the first node whose text matches [text]. */
+    /** Clicks the first node whose visible text matches [text]. */
     fun tapNodeByText(text: String): Boolean {
         val node = findNodeByText(text) ?: return false
         return clickNode(node)
@@ -223,7 +233,7 @@ class GobiAccessibilityService : AccessibilityService() {
         return clickNode(node)
     }
 
-    /** Clicks a node, or the nearest clickable ancestor. */
+    /** Clicks a node, or walks up to the nearest clickable ancestor. */
     fun clickNode(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node
         while (current != null) {
@@ -241,7 +251,9 @@ class GobiAccessibilityService : AccessibilityService() {
     fun focusedEditable(): AccessibilityNodeInfo? {
         val focus = root()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (focus != null && focus.isEditable) return focus
-        return findNode { it.isEditable && it.className?.toString()?.contains("EditText") == true }
+        return findNode {
+            it.isEditable && it.className?.toString()?.contains("EditText") == true
+        }
     }
 
     /** Sets text on the focused editable field (voice typing). */
@@ -258,24 +270,24 @@ class GobiAccessibilityService : AccessibilityService() {
 
     /** All visible text on the current screen, de-duplicated — for "Idi enti?". */
     fun screenTextSummary(maxChars: Int = 2000): String {
-        val root = root() ?: return ""
+        val rootNode = root() ?: return ""
         val seen = LinkedHashSet<String>()
-        collectText(root, seen)
+        collectVisibleText(rootNode, seen)
         val joined = seen.joinToString(" | ")
         return if (joined.length > maxChars) joined.take(maxChars) else joined
     }
 
-    private fun collectText(node: AccessibilityNodeInfo, out: MutableSet<String>) {
+    private fun collectVisibleText(node: AccessibilityNodeInfo, out: MutableSet<String>) {
         node.text?.toString()?.trim()?.takeIf { it.length > 1 }?.let { out.add(it) }
         node.contentDescription?.toString()?.trim()?.takeIf { it.length > 1 }?.let { out.add(it) }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            collectText(child, out)
+            collectVisibleText(child, out)
             child.recycle()
         }
     }
 
-    /** Bounds of a node on screen, or null. */
+    /** On-screen bounds of a node, or null when it has no size. */
     fun nodeBounds(node: AccessibilityNodeInfo): Rect? {
         val rect = Rect()
         node.getBoundsInScreen(rect)

@@ -3,7 +3,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- The Structure mark (v1.4): a bold gold "S" monogram on the navy
+    <!-- The Structure mark: a bold gold "S" monogram on the navy
          launcher background. One stroked path, round caps — no temple,
          no house. Content stays inside the 66dp safe square (21..87)
          so no launcher mask clips it. -->

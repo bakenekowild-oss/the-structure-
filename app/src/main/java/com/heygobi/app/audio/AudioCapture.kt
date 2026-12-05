@@ -13,9 +13,9 @@ import androidx.core.content.ContextCompat
  * listener in the app: the Vosk recognizer and the speaker verifier both
  * read from this one stream, so the mic is never opened twice.
  *
- * A ring buffer keeps the last [RING_SECONDS] of audio, so when "The Structure"
- * is detected the exact utterance that woke the phone is available for
- * speaker verification — no re-recording is needed.
+ * A ring buffer keeps the last [RING_SECONDS] of audio, so when
+ * "The Structure" is detected the exact utterance that woke the phone
+ * is available for speaker verification — no re-recording is needed.
  */
 class AudioCapture(private val context: Context) {
 
@@ -36,6 +36,7 @@ class AudioCapture(private val context: Context) {
 
     private var record: AudioRecord? = null
     private var thread: Thread? = null
+
     private val ring = ShortArray(RING_SIZE)
     private var ringWrite = 0
     private var ringTotal: Long = 0
@@ -53,7 +54,7 @@ class AudioCapture(private val context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBuf <= 0) return false
-        val record = AudioRecord.Builder()
+        val recorder = AudioRecord.Builder()
             .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             .setAudioFormat(
                 AudioFormat.Builder()
@@ -64,11 +65,11 @@ class AudioCapture(private val context: Context) {
             )
             .setBufferSizeInBytes(minBuf.coerceAtLeast(CHUNK_SAMPLES * 4))
             .build()
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            record.release()
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
             return false
         }
-        this.record = record
+        record = recorder
         isRecording = true
         synchronized(ringLock) {
             ringWrite = 0
@@ -76,9 +77,9 @@ class AudioCapture(private val context: Context) {
         }
         thread = Thread({
             val chunk = ShortArray(CHUNK_SAMPLES)
-            record.startRecording()
+            recorder.startRecording()
             while (isRecording) {
-                val read = record.read(chunk, 0, chunk.size)
+                val read = recorder.read(chunk, 0, chunk.size)
                 if (read > 0) {
                     synchronized(ringLock) {
                         for (i in 0 until read) {
@@ -100,10 +101,7 @@ class AudioCapture(private val context: Context) {
         isRecording = false
         thread?.interrupt()
         thread = null
-        try {
-            record?.stop()
-        } catch (_: IllegalStateException) {
-        }
+        runCatching { record?.stop() }
         record?.release()
         record = null
     }

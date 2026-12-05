@@ -15,25 +15,25 @@ import java.net.URL
 /**
  * Groq cloud brain ("Jarvis mode").
  *
- * The local Gemma 3 4B is too slow on this phone (a few tokens a second),
- * so when the user saves his own free Groq key, chat tries Groq first:
- * openai/gpt-oss-20b answers in seconds. Any Groq failure (no network,
- * timeout, 429, bad response) returns null and the chat falls back
- * silently to the on-device brain — chat never blocks on the network.
+ * The on-device Gemma 3 4B answers at only a few tokens a second on this
+ * phone, so when the user saves his own free Groq key, chat tries Groq
+ * first: openai/gpt-oss-20b answers in seconds. Any Groq failure (no
+ * network, timeout, 429, bad response) returns null and the caller falls
+ * back silently to the next brain — chat never blocks on the network.
  *
  * The key is the user's own free key from console.groq.com. It is stored
  * encrypted in SecureStore, never logged, and sent only to api.groq.com
  * in the Authorization header. No key is ever hardcoded here.
  *
- * Uses plain HttpURLConnection + org.json, the same as the model downloads
- * (VoskManager) and the weather call (CommandEngine) — no new dependency.
+ * Plain HttpURLConnection + org.json — the same stack the rest of the
+ * app already uses for network calls. No new dependency.
  */
 class GroqClient(private val context: Context, private val secureStore: SecureStore) {
 
     companion object {
         const val ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
 
-        /** Free-tier model: fast (~1000 tokens/sec). */
+        /** Free-tier model: fast, roughly 1000 tokens per second. */
         const val MODEL = "openai/gpt-oss-20b"
 
         /**
@@ -77,7 +77,7 @@ class GroqClient(private val context: Context, private val secureStore: SecureSt
     /**
      * Asks Groq for one reply to [messages] (system + history + user).
      * Returns the reply text, or null on any failure — no key, offline,
-     * timeout, 429, bad response. The caller falls back to the local brain.
+     * timeout, 429, bad response. The caller falls back to the next brain.
      */
     suspend fun chat(messages: List<ChatRepository.Message>): String? {
         val key = savedKey() ?: return null
@@ -91,8 +91,8 @@ class GroqClient(private val context: Context, private val secureStore: SecureSt
     }
 
     /**
-     * Probes a key (the field value, or the saved key) with one tiny call.
-     * Used by the Test button in Settings. Returns whether the key works.
+     * Probes a key with one tiny call. Used by the Test button in
+     * Settings. Returns whether the key works.
      */
     suspend fun test(key: String): TestResult {
         val clean = key.trim()

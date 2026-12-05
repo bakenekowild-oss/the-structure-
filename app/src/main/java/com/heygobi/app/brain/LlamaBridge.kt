@@ -18,6 +18,11 @@ import kotlinx.coroutines.withContext
  * onLoadProgress / onGenerationFinished from the generation thread.
  * Those callbacks only append to flows, which are thread-safe.
  *
+ * The model file (about 2.8 GB) is never bundled in the APK. On first run
+ * the user imports it from the phone's storage into the app's private
+ * storage, and its path is kept in SecureStore (see
+ * SecureStore.KEY_BRAIN_MODEL_PATH).
+ *
  * Generation runs on Dispatchers.Default and blocks that thread; tokens
  * stream back through [tokens]. Call [stop] to cancel a running generation.
  */

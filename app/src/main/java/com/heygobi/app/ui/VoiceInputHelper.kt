@@ -49,11 +49,9 @@ class VoiceInputHelper(private val app: HeyGobiApp) {
             withTimeoutOrNull(timeoutMs) {
                 val started = capture.start { chunk, length ->
                     if (result != null) return@start
-                    val finalReady = try {
+                    val finalReady = runCatching {
                         vosk.feed(recognizer, chunk, length)
-                    } catch (_: Exception) {
-                        false
-                    }
+                    }.getOrDefault(false)
                     if (finalReady) {
                         val parsed = vosk.parseFinalResult(vosk.finalResult(recognizer))
                         // Word-level confidence — mumbled noise is not
@@ -67,18 +65,9 @@ class VoiceInputHelper(private val app: HeyGobiApp) {
                 while (result == null) delay(100)
             }
         } finally {
-            try {
-                capture.stop()
-            } catch (_: Exception) {
-            }
-            try {
-                recognizer.close()
-            } catch (_: Exception) {
-            }
-            try {
-                model.close()
-            } catch (_: Exception) {
-            }
+            runCatching { capture.stop() }
+            runCatching { recognizer.close() }
+            runCatching { model.close() }
         }
         return result
     }

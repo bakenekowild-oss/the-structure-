@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Structure — personal voice assistant.
+  The Structure — personal voice assistant (v2.0.0 rebuild).
   Every permission here is used by a feature the user asked for:
   - RECORD_AUDIO: wake-word listening + voice commands + voice typing.
   - FOREGROUND_SERVICE + FOREGROUND_SERVICE_MICROPHONE: always-on "The Structure"
     listening from anywhere, including lock screen and screen off.
   - CALL_PHONE / SEND_SMS / READ_CONTACTS: hands-free calls and messages.
-  - ACCESS_FINE_LOCATION: emergency "Help" message with location.
+  - ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION: emergency "Help" message
+    with location.
   - SYSTEM_ALERT_WINDOW: auto-suggestion bar shown while voice typing.
   - REQUEST_IGNORE_BATTERY_OPTIMIZATIONS: lets Setup ask Android to
     leave the listener alone (without it the battery step silently fails).
@@ -16,6 +17,12 @@
   - INTERNET: first-run downloads only (Vosk model ~40 MB, speaker model
     ~25 MB). All listening, commands and brain inference are offline after
     that. No data is ever uploaded.
+  - CAMERA: torch command (CameraManager).
+  - SCHEDULE_EXACT_ALARM: exact reminder alarms.
+  - BLUETOOTH_CONNECT: Bluetooth on/off commands (runtime permission,
+    Android 12+; NOT in the required setup list — the command asks for
+    it at first use, and declining it only disables the Bluetooth
+    commands).
   - QUERY via <queries>: listing launchable apps for "open <app>" by voice.
     No QUERY_ALL_PACKAGES is used.
 -->
@@ -42,15 +49,8 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" />
-    <!-- v1.5.0: torch command (CameraManager) and exact reminder alarms. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <!-- v1.6.0: Bluetooth on/off. BLUETOOTH_CONNECT is a runtime permission
-         (Android 12+); it is NOT in the required setup list — the command
-         asks for it at first use, and declining it only disables the
-         Bluetooth commands. Direct enable/disable is system-only since
-         Android 13, so the command falls back to the system enable dialog
-         (on) or the Bluetooth settings panel (off). -->
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -111,8 +111,8 @@
             android:theme="@style/Theme.HeyGobi" />
 
         <!--
-          Voice-command screen (v1.4): opened by the WakeWordService after
-          the passcode passes, so the user sees the app listening, what it
+          Voice-command screen: opened by the WakeWordService after the
+          passcode passes, so the user sees the app listening, what it
           heard, and the result. Same lock-screen attrs as the passcode
           gate; only the service starts it.
         -->
@@ -179,7 +179,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Voice reminders (v1.5.0): fires from AlarmManager, posts the
+        <!-- Voice reminders: fires from AlarmManager, posts the
              notification and speaks the reminder. Not exported: only
              this app's own alarms can trigger it. -->
         <receiver

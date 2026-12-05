@@ -4,38 +4,36 @@ import com.heygobi.app.data.ChatDao
 import com.heygobi.app.data.ChatMessageEntity
 import com.heygobi.app.security.SecureStore
 import com.heygobi.app.voice.CommandEngine
+import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.io.File
 
 /**
  * Chat with the brain.
  *
  * Keeps the conversation in Room, trims history so the prompt always fits
  * the context window, and streams the local reply token by token into the UI.
- * Since v1.2 ("Jarvis mode") a saved Groq key is tried first: Groq answers
- * in seconds, and any Groq failure falls back silently to the on-device
- * Gemma brain. Since v1.5.0 a saved Gemini key is tried second (Groq, then
- * Gemini, then on-device) — the Termux Jarvis brain, merged in. The local
- * brain is slow on this phone (a few seconds per reply) — that is an
- * honest limit, and it only affects chat answers: voice commands never
+ * A saved Groq key is tried first: Groq answers in seconds, and any Groq
+ * failure falls back silently to Gemini, then to the on-device Gemma brain.
+ * The local brain is slow on this phone (a few seconds per reply) — that is
+ * an honest limit, and it only affects chat answers: voice commands never
  * wait on the brain (see CommandEngine).
  *
- * Since v1.3 the local brain is loaded LAZILY: with a Groq key saved it
- * is not loaded when chat opens — loading the 2.8 GB model on every open
- * ran the phone out of memory and killed the app. It is loaded here, on
- * demand, only when a Groq request fails (or no key is saved at all).
+ * The local brain is loaded LAZILY: with a cloud key saved it is not loaded
+ * when chat opens — loading the 2.8 GB model on every open ran the phone
+ * out of memory and killed the app. It is loaded here, on demand, only
+ * when both cloud brains fail (or no key is saved at all).
  *
- * Since v1.4 typed chat runs through the CommandEngine first: a typed
- * command ("open youtube") executes on the phone instead of asking the
- * brain for a link. Only plain chat goes to the brain.
+ * Typed chat runs through the CommandEngine first: a typed command
+ * ("open youtube") executes on the phone instead of asking the brain for
+ * a link. Only plain chat goes to the brain.
  */
 class ChatRepository(
     private val chatDao: ChatDao,
@@ -55,6 +53,9 @@ class ChatRepository(
     private val _isReplying = MutableStateFlow(false)
     val isReplying: StateFlow<Boolean> = _isReplying.asStateFlow()
 
+    /** The token-collection job of a running local generation, if any. */
+    private var streamingJob: Job? = null
+
     init {
         scope.launch {
             chatDao.getAll().collect { entities ->
@@ -66,17 +67,16 @@ class ChatRepository(
     /** True when a Groq key is saved — chat can then run without the local brain loaded. */
     fun hasGroqKey(): Boolean = groqClient.hasKey()
 
-    /** True when a Gemini key is saved (v1.5.0) — same, for the second cloud brain. */
+    /** True when a Gemini key is saved — same, for the second cloud brain. */
     fun hasGeminiKey(): Boolean = geminiClient.hasKey()
 
     /**
-     * v1.5.0: one cloud question, Groq first, then Gemini. Returns the
-     * reply text, or null when neither cloud brain answered (no key,
-     * offline, timeout, 429, bad response). The caller falls back to
-     * the on-device brain. Shared by typed chat, the voice command
-     * engine and screen summaries so all three try the same brains in
-     * the same order. Groq is tried exactly as before — Gemini only
-     * runs when Groq returns null.
+     * One cloud question, Groq first, then Gemini. Returns the reply text,
+     * or null when neither cloud brain answered (no key, offline, timeout,
+     * 429, bad response). The caller falls back to the on-device brain.
+     * Shared by typed chat, the voice command engine and screen summaries
+     * so all three try the same brains in the same order. Groq is tried
+     * exactly as before — Gemini only runs when Groq returns null.
      */
     suspend fun askCloudBrain(messages: List<Message>): String? {
         val groqReply = groqClient.chat(messages)
@@ -87,11 +87,38 @@ class ChatRepository(
     }
 
     /**
+     * One question through the whole brain chain — Groq, then Gemini,
+     * then the on-device Gemma brain — and always returns a reply string.
+     * Used by callers that need a plain answer for one line of text
+     * (voice replies, screen summaries) instead of a full message list.
+     * When no brain at all is available it returns an honest notice
+     * instead of an empty string.
+     */
+    suspend fun askCloudBrain(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val cloudReply = askCloudBrain(buildHistory(trimmed, SystemPrompt.JARVIS_TEXT))
+        if (!cloudReply.isNullOrBlank()) return cloudReply
+        if (!ensureLocalLoaded()) {
+            return "Network ledu, on-device brain kuda ready ga ledu — " +
+                "konchem aagi malli try cheyyandi, Guruvu garu."
+        }
+        val history = buildHistory(trimmed, SystemPrompt.TEXT)
+        val localReply = generateLocally(
+            history.map { it.role }.toTypedArray(),
+            history.map { it.content }.toTypedArray()
+        )
+        return localReply.ifEmpty {
+            "Brain nunchi reply raledhu, Guruvu garu — malli try cheyyandi."
+        }
+    }
+
+    /**
      * Loads the local brain on demand (lazy). True when it is ready.
-     * Called only when Groq failed or no key is saved — the 2.8 GB model
-     * is never loaded eagerly, so opening chat cannot run the phone out
-     * of memory. A missing or deleted model file is a clean false, never
-     * a crash.
+     * Called only when the cloud brains failed or no key is saved — the
+     * 2.8 GB model is never loaded eagerly, so opening chat cannot run
+     * the phone out of memory. A missing or deleted model file is a
+     * clean false, never a crash.
      */
     private suspend fun ensureLocalLoaded(): Boolean {
         if (bridge.isLoaded()) return true
@@ -105,24 +132,41 @@ class ChatRepository(
     }
 
     /**
+     * Runs one local generation and collects the streamed tokens into a
+     * plain string. Returns the trimmed reply, or "" when generation
+     * produced nothing. The caller owns the empty-string case.
+     */
+    private suspend fun generateLocally(roles: Array<String>, contents: Array<String>): String {
+        val reply = StringBuilder()
+        val job = scope.launch {
+            bridge.tokens.collect { token -> reply.append(token) }
+        }
+        streamingJob = job
+        val result = bridge.generate(roles, contents)
+        job.cancel()
+        streamingJob = null
+        return if (result >= 0) reply.toString().trim() else ""
+    }
+
+    /**
      * Sends a user message and gets the brain's reply. Returns false if no
-     * brain is available (no Groq key and the local brain not loaded).
+     * brain is available (no cloud key and the local brain could not be
+     * loaded).
      *
-     * Jarvis mode (v1.2, v1.5.0): when a cloud key is saved, the cloud
-     * answers first — Groq, then Gemini — seconds instead of the local
-     * model's slow generation. Any cloud failure (offline, timeout, 429)
-     * falls back silently to the local Gemma brain. Without a key, the
-     * local brain is used exactly as before. The local reply still
-     * streams token by token.
+     * When a cloud key is saved, the cloud answers first — Groq, then
+     * Gemini — seconds instead of the local model's slow generation. Any
+     * cloud failure (offline, timeout, 429) falls back silently to the
+     * local Gemma brain. Without a key, the local brain is used. The
+     * local reply still streams token by token.
      */
     suspend fun send(userText: String): Boolean {
         val trimmed = userText.trim()
         if (trimmed.isEmpty()) return false
         chatDao.insert(ChatMessageEntity(role = "user", content = trimmed, timestamp = System.currentTimeMillis()))
 
-        // v1.4: typed commands run on the phone first — "open youtube"
-        // opens YouTube instead of asking the brain for a link. Commands
-        // never need a brain, so this runs before the brain check below.
+        // Typed commands run on the phone first — "open youtube" opens
+        // YouTube instead of asking the brain for a link. Commands never
+        // need a brain, so this runs before the brain check below.
         val commandResult = try {
             commandEngineProvider?.invoke()?.tryCommand(trimmed)
         } catch (_: Exception) {
@@ -130,54 +174,30 @@ class ChatRepository(
         }
         if (commandResult != null) {
             val replyText = humanizeCommandResult(commandResult)
-            _messages.value = _messages.value + Message("assistant", replyText)
-            chatDao.insert(
-                ChatMessageEntity(role = "assistant", content = replyText, timestamp = System.currentTimeMillis())
-            )
+            appendAssistant(replyText)
             return true
         }
 
-        // v1.4.2: capability questions get the true answer on the phone —
-        // the cloud brain does not know what this app can do, and it was
+        // Capability questions get the true answer on the phone — the
+        // cloud brain does not know what this app can do, and it was
         // telling him it cannot control the phone.
         val capabilityText = capabilityAnswer(trimmed)
         if (capabilityText != null) {
-            _messages.value = _messages.value + Message("assistant", capabilityText)
-            chatDao.insert(
-                ChatMessageEntity(role = "assistant", content = capabilityText, timestamp = System.currentTimeMillis())
-            )
+            appendAssistant(capabilityText)
             return true
         }
-
-        if (!groqClient.hasKey() && !geminiClient.hasKey() && !bridge.isLoaded()) return false
 
         _isReplying.value = true
         // Show an empty assistant bubble immediately so the UI feels alive.
         _messages.value = _messages.value + Message("assistant", "")
 
-        // Jarvis mode: try the cloud brains first (Groq, then Gemini).
+        // Try the cloud brains first (Groq, then Gemini).
         // A null reply means "fall back".
         val cloudReply = askCloudBrain(buildHistory(trimmed, SystemPrompt.JARVIS_TEXT))
-        if (cloudReply != null) {
-            val finalText = cloudReply.trim()
-            if (finalText.isNotEmpty()) {
-                // Drop the empty bubble only if it is still the last
-                // message — the Room collector may have re-synced the list
-                // from the database while the cloud was answering.
-                val current = _messages.value
-                val withoutBubble = if (current.isNotEmpty() && current.last().role == "assistant") {
-                    current.dropLast(1)
-                } else {
-                    current
-                }
-                _messages.value = withoutBubble + Message("assistant", finalText)
-                chatDao.insert(
-                    ChatMessageEntity(role = "assistant", content = finalText, timestamp = System.currentTimeMillis())
-                )
-                _isReplying.value = false
-                return true
-            }
-            // Cloud answered blank: fall through to the local brain.
+        if (!cloudReply.isNullOrBlank()) {
+            replaceBubble(cloudReply)
+            _isReplying.value = false
+            return true
         }
 
         if (!ensureLocalLoaded()) {
@@ -186,16 +206,7 @@ class ChatRepository(
             // of leaving a blank bubble.
             val notice = "Network ledu, on-device brain kuda ready ga ledu — " +
                 "konchem aagi malli try cheyyandi, Guruvu garu."
-            val current = _messages.value
-            val withoutBubble = if (current.isNotEmpty() && current.last().role == "assistant") {
-                current.dropLast(1)
-            } else {
-                current
-            }
-            _messages.value = withoutBubble + Message("assistant", notice)
-            chatDao.insert(
-                ChatMessageEntity(role = "assistant", content = notice, timestamp = System.currentTimeMillis())
-            )
+            replaceBubble(notice)
             _isReplying.value = false
             return false
         }
@@ -217,8 +228,10 @@ class ChatRepository(
                 _messages.value = updated
             }
         }
+        streamingJob = job
         val result = bridge.generate(roles, contents)
         job.cancel()
+        streamingJob = null
         _isReplying.value = false
 
         val finalText = reply.toString().trim()
@@ -234,12 +247,49 @@ class ChatRepository(
         return result >= 0
     }
 
+    /**
+     * Cancels an in-flight reply: stops the native generation and drops
+     * the token-collection job, so the UI stops updating immediately.
+     * Called from VoiceCommandActivity when the user taps stop.
+     */
     fun stopReply() {
         bridge.stop()
+        streamingJob?.cancel()
+        streamingJob = null
+        _isReplying.value = false
+    }
+
+    /** Appends an assistant message to the in-memory list and to Room. */
+    private suspend fun appendAssistant(text: String) {
+        _messages.value = _messages.value + Message("assistant", text)
+        chatDao.insert(
+            ChatMessageEntity(role = "assistant", content = text, timestamp = System.currentTimeMillis())
+        )
     }
 
     /**
-     * v1.4: turns a CommandEngine action string ("open:com.foo",
+     * Replaces the empty assistant bubble shown while waiting with the
+     * final reply text, and stores it in Room. If the bubble is gone
+     * (the Room collector re-synced the list meanwhile), the reply is
+     * appended instead.
+     */
+    private suspend fun replaceBubble(text: String) {
+        val finalText = text.trim()
+        if (finalText.isEmpty()) return
+        val current = _messages.value
+        val withoutBubble = if (current.isNotEmpty() && current.last().role == "assistant") {
+            current.dropLast(1)
+        } else {
+            current
+        }
+        _messages.value = withoutBubble + Message("assistant", finalText)
+        chatDao.insert(
+            ChatMessageEntity(role = "assistant", content = finalText, timestamp = System.currentTimeMillis())
+        )
+    }
+
+    /**
+     * Turns a CommandEngine action string ("open:com.foo",
      * "fail:app_not_found", "stop", ...) into one honest chat line.
      * The engine already speaks the full confirmation aloud.
      */
@@ -247,9 +297,10 @@ class ChatRepository(
         CommandEngine.humanizeAction(action)
 
     /**
-     * v1.4.3: records a spoken voice command and its result in the chat
-     * history, so Chat is the record of everything the voice assistant
-     * did. Called from the wake-word service after a command runs.
+     * Records a spoken voice command and its result in the chat history,
+     * so Chat is the record of everything the voice assistant did.
+     * Called from the wake-word service after a command runs. Writes
+     * real Room rows and updates the in-memory messages flow.
      */
     suspend fun recordVoiceExchange(userText: String, assistantText: String) {
         val cleanUser = userText.trim()
@@ -268,9 +319,9 @@ class ChatRepository(
     }
 
     /**
-     * v1.4.2: a straight answer to "can you control my phone?" and the
-     * like — answered on the phone, never sent to the cloud brain, which
-     * does not know what this app can do and was saying it cannot.
+     * A straight answer to "can you control my phone?" and the like —
+     * answered on the phone, never sent to the cloud brain, which does
+     * not know what this app can do and was saying it cannot.
      */
     private fun capabilityAnswer(userText: String): String? {
         val n = userText.lowercase(Locale.ENGLISH)
@@ -285,7 +336,10 @@ class ChatRepository(
             "Say \"The Structure\", then tell me: open any app, call or message " +
             "anyone, type, scroll, go back or home, change volume, check your " +
             "notifications, and more. I do it on the phone itself — no Google " +
-            "Assistant needed."
+            "Assistant needed. JARVIS OS skills kuda unnayi: \"run inbox brief\" " +
+            "for a summary of your notifications, \"run plan tomorrow\" for " +
+            "tomorrow's plan, and the JARVIS tab shows the skills, the plan " +
+            "and the vault outputs. Say \"Stop\" or \"Aapu\" to stop a running skill."
     }
 
     suspend fun clearHistory() {
@@ -296,8 +350,8 @@ class ChatRepository(
      * Builds the message list for this turn: system prompt + trimmed history
      * + the new user message. History is trimmed from the oldest turn until
      * the estimated prompt fits the context with room for the reply.
-     * [systemText] is the Jarvis prompt for Groq, the partner prompt for
-     * the local brain.
+     * [systemText] is the Jarvis prompt for the cloud brains, the partner
+     * prompt for the local brain.
      */
     private fun buildHistory(newUserText: String, systemText: String): List<Message> {
         val budgetChars =

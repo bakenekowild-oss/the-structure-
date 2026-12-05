@@ -37,10 +37,11 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Imports the Gemma brain model into the app's private storage.
+ * Imports the Gemma brain model into the app's private storage
+ * (v2.0.0 rebuild).
  *
- * The app cannot read Termux's private folder, so first copy the model
- * to Downloads in Termux:
+ * The model is NOT in the APK. The app cannot read Termux's private
+ * folder, so first copy the model to Downloads in Termux:
  *
  *   cp ~/ai/models/gemma-3-4b-it-abliterated-v2.q5_k_m.gguf ~/storage/downloads/
  *

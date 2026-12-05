@@ -73,9 +73,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * First-run setup checklist. Every step shows its real status; nothing is
- * marked done unless it is actually done. Steps marked Required must be
- * finished before "Start listening" works.
+ * First-run setup checklist (v2.0.0 rebuild). Every step shows its real
+ * status; nothing is marked done unless it is actually done. Steps marked
+ * Required must be finished before "Start listening" works.
+ *
+ * Sideloaded-app note: because this APK is installed outside the Play
+ * Store, Android may grey out some permission toggles as "restricted
+ * settings". If a toggle will not open, go to Settings → Apps →
+ * The Structure → ⋮ (top right) → Allow restricted settings, then come
+ * back and grant the permission.
  */
 @Composable
 fun SetupScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
@@ -155,6 +161,24 @@ fun SetupScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                Text(
+                    "Sideloaded app? If a permission toggle is greyed out, open " +
+                    "Settings → Apps → The Structure → ⋮ → Allow restricted settings, " +
+                    "then come back here. This APK is installed outside the Play Store, " +
+                    "so Android restricts some settings until you allow them.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(16.dp)
+                )
             }
         }
 
@@ -542,8 +566,8 @@ private fun EnrollmentScreen(app: HeyGobiApp, onDone: () -> Unit) {
                     phase = 1
                     scope.launch {
                         // The listener must release the mic before enrolling.
-                        val ctx = app.applicationContext
-                        WakeWordService.stop(ctx)
+                        val appContext = app.applicationContext
+                        WakeWordService.stop(appContext)
                         val capture = AudioCapture(app)
                         val enrollment = VoiceEnrollment(capture, app.speakerVerifier)
                         val samples = mutableListOf<ShortArray>()
@@ -560,7 +584,7 @@ private fun EnrollmentScreen(app: HeyGobiApp, onDone: () -> Unit) {
                             quality = null
                             error = "Enrollment error: ${e.message}"
                         } finally {
-                            try { capture.stop() } catch (_: Exception) {}
+                            runCatching { capture.stop() }
                         }
                         phase = 4
                     }

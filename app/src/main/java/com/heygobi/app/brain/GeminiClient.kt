@@ -13,11 +13,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Gemini cloud brain (v1.5.0 — merged from the Termux Jarvis).
- *
- * The Termux Jarvis used Google's Gemini (gemini-2.5-flash, free key from
- * Google AI Studio) as one of its three brains. This is the same brain,
- * ported to Kotlin: same model, same endpoint, same key header.
+ * Gemini cloud brain — the second cloud brain.
  *
  * Fallback order for every cloud question is Groq first, then Gemini,
  * then the on-device Gemma brain (see ChatRepository.askCloudBrain).
@@ -29,7 +25,7 @@ import java.net.URL
  * logged, and sent only to generativelanguage.googleapis.com in the
  * x-goog-api-key header. No key is ever hardcoded here.
  *
- * Uses plain HttpURLConnection + org.json, the same as GroqClient —
+ * Plain HttpURLConnection + org.json, the same as GroqClient —
  * no new dependency.
  */
 class GeminiClient(private val context: Context, private val secureStore: SecureStore) {
@@ -38,7 +34,7 @@ class GeminiClient(private val context: Context, private val secureStore: Secure
         const val ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
 
-        /** Free-tier model, same as the Termux Jarvis used. */
+        /** Free-tier model. */
         const val MODEL = "gemini-2.5-flash"
 
         /** Short replies: fast, and Jarvis-like. */
@@ -84,8 +80,8 @@ class GeminiClient(private val context: Context, private val secureStore: Secure
     }
 
     /**
-     * Probes a key (the field value, or the saved key) with one tiny call.
-     * Used by the Test button in Settings. Returns whether the key works.
+     * Probes a key with one tiny call. Used by the Test button in
+     * Settings. Returns whether the key works.
      */
     suspend fun test(key: String): TestResult {
         val clean = key.trim()

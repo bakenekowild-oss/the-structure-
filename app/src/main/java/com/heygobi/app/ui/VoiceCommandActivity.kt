@@ -128,16 +128,15 @@ class VoiceCommandActivity : ComponentActivity() {
                     }
                     Spacer(Modifier.height(32.dp))
                     OutlinedButton(onClick = {
-                        // Fast Stop — Aapu cancels the running skill,
-                        // stops speech and stops the on-device brain, then
-                        // closes this screen. It is the in-flight stop:
+                        // Fast Stop — Aapu stops the spoken reply and
+                        // the running brain generation, then closes
+                        // this screen. It is the in-flight stop:
                         // while a command runs, the service is not
-                        // listening, so a spoken "Stop" is only heard on
-                        // the next turn.
-                        try {
-                            (application as HeyGobiApp).jarvisRunner.cancelCurrent()
-                        } catch (_: Exception) {
-                        }
+                        // listening, so a spoken "Stop" is only heard
+                        // on the next turn.
+                        val app = application as HeyGobiApp
+                        runCatching { app.ttsEngine.stop() }
+                        runCatching { app.chatRepository.stopReply() }
                         finish()
                     }) {
                         Text("Aapu", fontSize = 16.sp)

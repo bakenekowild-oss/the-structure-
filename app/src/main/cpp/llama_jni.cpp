@@ -1,4 +1,4 @@
-// The Structure — JNI bridge to llama.cpp v1.1.0.
+// The Structure — JNI bridge to llama.cpp v1.1.0 (v2.0.0 rebuild).
 //
 // One model, one context. The Kotlin side (LlamaBridge) owns the lifecycle:
 //   nativeInit() -> nativeLoadModel(path, ctxSize, threads)
@@ -9,8 +9,9 @@
 //
 // The model's own chat template is applied here (fetched with
 // llama_model_chat_template, passed to llama_chat_apply_template),
-// so the prompt always matches what the model was trained with. Generation uses the new v1.1.0 batch API
-// (llama_batch_ext_* + llama_process), not the deprecated llama_batch API.
+// so the prompt always matches what the model was trained with. Generation
+// uses the v1.1.0 batch API (llama_batch_ext_* + llama_process), not the
+// deprecated llama_batch API.
 #include <jni.h>
 #include <string>
 #include <vector>
@@ -26,6 +27,9 @@
 
 namespace {
 
+// Single loaded model and its context. Everything below runs on the
+// generation thread owned by LlamaBridge; nativeStop() may be called from
+// any thread, which is why the stop flag is atomic.
 llama_model *g_model = nullptr;
 llama_context *g_ctx = nullptr;
 const llama_vocab *g_vocab = nullptr;
@@ -38,6 +42,8 @@ jmethodID g_on_token = nullptr;    // onTokenGenerated(Ljava/lang/String;)V
 jmethodID g_on_progress = nullptr; // onLoadProgress(F)V
 jmethodID g_on_finished = nullptr; // onGenerationFinished()V
 
+// JNI env for the calling thread; null when this thread is not attached
+// to the VM (generation always runs on an attached thread).
 JNIEnv *env_for_current_thread() {
     JNIEnv *env = nullptr;
     if (g_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
@@ -80,6 +86,12 @@ std::string jstring_to_std(JNIEnv *env, jstring jstr) {
     return out;
 }
 
+void free_model_and_context() {
+    if (g_ctx != nullptr) { llama_free(g_ctx); g_ctx = nullptr; }
+    if (g_model != nullptr) { llama_model_free(g_model); g_model = nullptr; }
+    g_vocab = nullptr;
+}
+
 } // namespace
 
 extern "C" {
@@ -108,9 +120,7 @@ Java_com_heygobi_app_brain_LlamaBridge_nativeLoadModel(
     if (path.empty()) return JNI_FALSE;
 
     // Free any previously loaded model first.
-    if (g_ctx != nullptr) { llama_free(g_ctx); g_ctx = nullptr; }
-    if (g_model != nullptr) { llama_model_free(g_model); g_model = nullptr; }
-    g_vocab = nullptr;
+    free_model_and_context();
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0; // CPU only: this phone has no usable GPU backend
@@ -133,9 +143,7 @@ Java_com_heygobi_app_brain_LlamaBridge_nativeLoadModel(
     g_ctx = llama_init_from_model(g_model, g_ctx_params);
     if (g_ctx == nullptr) {
         LOGE("llama_init_from_model failed");
-        llama_model_free(g_model);
-        g_model = nullptr;
-        g_vocab = nullptr;
+        free_model_and_context();
         return JNI_FALSE;
     }
     LOGI("model loaded: %s (ctx=%d threads=%d)", path.c_str(), ctx_size, n_threads);
@@ -188,7 +196,7 @@ Java_com_heygobi_app_brain_LlamaBridge_nativeGenerate(
     // (not the model). The model's template comes from
     // llama_model_chat_template(); a null template makes the function
     // fall back to the built-in "chatml" template.
-    const char * tmpl = llama_model_chat_template(g_model, nullptr);
+    const char *tmpl = llama_model_chat_template(g_model, nullptr);
     size_t total_chars = 0;
     for (const auto &c : content_strs) total_chars += c.size();
     int32_t buf_size = static_cast<int32_t>(2 * total_chars + 1024);
@@ -298,9 +306,7 @@ Java_com_heygobi_app_brain_LlamaBridge_nativeTokenCount(
 
 JNIEXPORT void JNICALL
 Java_com_heygobi_app_brain_LlamaBridge_nativeFree(JNIEnv *env, jobject /*thiz*/) {
-    if (g_ctx != nullptr) { llama_free(g_ctx); g_ctx = nullptr; }
-    if (g_model != nullptr) { llama_model_free(g_model); g_model = nullptr; }
-    g_vocab = nullptr;
+    free_model_and_context();
     if (g_bridge != nullptr) {
         env->DeleteGlobalRef(g_bridge);
         g_bridge = nullptr;

@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object SessionState {
 
-    enum class PasscodeResult { OK, FAILED, TIMEOUT }
+    enum class PasscodeResult { OK, FAILED }
 
     private val _passcodeResult = MutableStateFlow<PasscodeResult?>(null)
     val passcodeResult: StateFlow<PasscodeResult?> = _passcodeResult.asStateFlow()

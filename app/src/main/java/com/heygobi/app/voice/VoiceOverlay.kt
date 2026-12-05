@@ -15,12 +15,12 @@ import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.heygobi.app.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /**
@@ -39,10 +39,10 @@ import kotlinx.coroutines.launch
  * and this panel is three text lines — Views are the reliable tool.
  * All WindowManager work runs on the main thread.
  *
- * Two fixes over the first version: hide() no longer cancels the
- * scope (a cancelled scope could never show the card again), and
- * hide() removes the view synchronously when called from the main
- * thread, so onDestroy never leaves a leaked card on screen.
+ * The scope is cancelled only in [release]: hide() never cancels it,
+ * so the card can be shown again in a later session, and hide()
+ * removes the view synchronously when called from the main thread, so
+ * onDestroy never leaves a leaked card on screen.
  */
 class VoiceOverlay(private val context: Context) {
 
@@ -78,7 +78,7 @@ class VoiceOverlay(private val context: Context) {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val mic = ImageView(context).apply {
-                setImageResource(android.R.drawable.ic_btn_speak_now)
+                setImageResource(R.drawable.ic_mic)
                 setColorFilter(gold)
                 layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply {
                     rightMargin = dp(10f)
@@ -135,11 +135,8 @@ class VoiceOverlay(private val context: Context) {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 y = dp(56f)
             }
-            try {
-                windowManager.addView(root, params)
-            } catch (_: Exception) {
-                return@launch
-            }
+            runCatching { windowManager.addView(root, params) }
+                .onFailure { return@launch }
             card = root
 
             observeJob = mainScope.launch {
@@ -203,10 +200,7 @@ class VoiceOverlay(private val context: Context) {
         observeJob?.cancel()
         observeJob = null
         card?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: Exception) {
-            }
+            runCatching { windowManager.removeView(it) }
         }
         card = null
         heardView = null

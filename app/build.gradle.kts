@@ -1,4 +1,4 @@
-// The Structure — app module build.
+// The Structure — app module build (v2.0.0 rebuild).
 // Kotlin + Jetpack Compose, llama.cpp via NDK/JNI (arm64 only — the target
 // phone is a Realme Narzo 80 Pro, arm64-v8a), Vosk for offline speech,
 // ONNX Runtime for the speaker-verification embedding model.
@@ -17,8 +17,8 @@ android {
         applicationId = "com.heygobi.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.6.2"
+        versionCode = 14
+        versionName = "2.0.0"
 
         // arm64 only: the target phone is arm64-v8a, and llama.cpp is built
         // for that ABI only. This keeps the APK smaller and the CI build fast.
@@ -34,10 +34,10 @@ android {
         }
     }
 
-    // Committed debug keystore (v1.2): every CI build signs with this same
-    // key, so updates install over the previous build instead of failing
-    // with a signature mismatch. This is a DEBUG key with the public
-    // default password — never use it for a release build.
+    // Committed debug keystore: every CI build signs with this same key,
+    // so updates install over the previous build instead of failing with
+    // a signature mismatch. This is a DEBUG key with the public default
+    // password — never use it for a release build.
     signingConfigs {
         getByName("debug") {
             storeFile = file("debug.keystore")

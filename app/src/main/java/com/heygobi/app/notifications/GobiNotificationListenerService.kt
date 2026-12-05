@@ -11,8 +11,8 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 
 /**
- * Reads other apps' notifications (WhatsApp, SMS apps, ...) so The Structure
- * can read them aloud and reply by voice.
+ * Reads other apps' notifications (WhatsApp, SMS apps, ...) so The
+ * Structure can read them aloud and reply by voice (v2.0.0 rebuild).
  *
  * Everything stays on the phone: notifications are kept only in memory
  * (the last 30, newest first), never written to disk, never uploaded.

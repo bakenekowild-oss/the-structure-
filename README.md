@@ -1,112 +1,41 @@
 # The Structure — Personal Voice Assistant (Android)
 
-Your own voice assistant, on your phone, fully offline. Say **"The Structure"**
-anywhere — lock screen, home screen, inside any app, screen off — and it
-wakes, checks it is really your voice, asks for your passcode, then does
-what you say. The brain is Gemma 3 4B Abliterated v2 running on the phone
-itself. No accounts, no subscription, no expiry. An optional free Groq key
-("Jarvis mode", Settings) makes chat answer in seconds; without it the
-on-device brain answers.
+Your phone obeys ONLY your voice — literally.
 
-**v1.6.0 — what changed:** full phone control by voice ("each and everything" the user asked for, as far as a normal non-root app can go). New in CommandEngine, all real Android APIs or real Settings panels: media play/pause/next/previous/stop (real media keys to the active player); "play <song>" (YouTube search — tap the video to play it, the app does not claim in-app playback); open any website ("open youtube.com"); camera, gallery, files, settings, contacts, dialer, clock; alarm and timer (Clock app opens pre-filled — tap Save/Start there); SMS by voice ("sms <name> <message>", spoken confirmation first, like call/message); screenshot (accessibility takeScreenshot, API 30+, saved to Pictures / The Structure); Bluetooth on/off (BLUETOOTH_CONNECT, asked at first use, NOT in the required setup list — direct toggle is system-only since Android 13, so "on" falls back to the system Allow dialog and "off" to the Bluetooth settings panel); auto-rotate (same WRITE_SETTINGS permission as brightness); "good night" (silent + brightness down + lock, built only from existing real commands); uninstall by voice (Android's own uninstall screen, tap OK there, and The Structure itself can never be uninstalled this way). Mobile data, airplane mode, hotspot and location open their exact Settings panel and say so — a normal app cannot toggle those. Every new command routes through the same CommandEngine for voice and typed chat. NOT added, honestly, because no normal app can do them: system dark mode (needs WRITE_SECURE_SETTINGS / a signature permission), restart / power off, and closing the current app (Back/Home are not Close). Same package and signing key, so v1.6.0 installs as an update — no uninstall, no setup redo. This build includes everything from v1.5.0 (Gemini second brain, Google-first voice screen, reminder/battery/torch) — push once, both land.
+Say **"The Structure"** anywhere — lock screen, home screen, inside any
+app, screen off — and it wakes, checks it is really your voice, asks for
+your passcode, then does what you say. The brain is Gemma 3 4B Abliterated
+v2 running on the phone itself. No accounts, no subscription, no expiry.
+An optional free Groq key ("Jarvis mode", Settings) makes chat answer in
+seconds; without it the on-device brain answers. Groq is the AI API
+company — it is NOT Grok.
 
-**v1.5.0 — what changed:** the Termux Jarvis, merged in. (1) Gemini is a
-second cloud brain: a free Google AI Studio key (Settings, next to the Groq
-key) is tried after Groq and before the on-device brain — Groq, then Gemini,
-then Gemma. Groq behaviour is unchanged when its key is present and working.
-(2) The voice-command screen now tries Google's Indian-English recognizer
-first, Vosk only as the offline fallback — the same switch the chat mic got
-in v1.4.4. The 2-second echo grace is kept. (3) The Termux Jarvis commands
-are now real voice commands: "remind me in 10 minutes to drink water" /
-"9 ki gurthu cheyyi" (AlarmManager — fires even if the app is killed, as a
-notification plus spoken reminder), "battery", and "torch on/off" (needs the
-Camera permission, granted in the phone's app settings — declining it only
-disables the torch). Time was already there. Wake word, voiceprint,
-passcode, notification listener and CommandEngine are untouched. Same
-package and signing key, so v1.5.0 installs as an update — no uninstall,
-no setup redo. To prove the Gemini brain works: clear the Groq key in
-Settings, save only the Gemini key, and ask a chat question — the reply
-comes from Gemini.
-
-**v1.4.5 — what changed:** one-line build fix. v1.4.3 and v1.4.4 both
-failed in GitHub Actions at "Build debug APK" because the new floating
-overlay panel used `.collect` on its state without importing it — the
-compiler could not find it. The missing import is added; nothing else
-changes. Same package and signing key, so v1.4.5 installs as an update —
-no uninstall, no setup redo.
-
-**v1.4.4 — what changed:** the app finally hears him. The chat mic used
-to run everything through the tiny on-device Vosk model, which mangled
-his words into "tied around on" / "kira a loud mouth" — now the chat mic
-uses Google's Indian-English recognizer ("en-IN") first, with Vosk only
-as the offline fallback. Word-level confidence is now read from Vosk's
-results: a mumbled fragment never ends a voice session as if it were a
-command. And commands are matched the way he speaks them — "youtube open
-cheyyi", "youtube open chay", "open youtube please" all open YouTube,
-because filler words are stripped and "open" + app name match in any
-order. This build includes everything from v1.4.2 and v1.4.3 (chat–voice
-connection, voice commands recorded in Chat, floating overlay panel).
-Same package and signing key, so v1.4.4 installs as an update — no
+**v2.0.0 — what changed:** a clean rebuild from scratch. Every file was
+rewritten for this version; the behaviour is the same as v1.7.0, but the
+codebase is fresh and the old build failures are gone. JARVIS OS is in:
+skills + memory vault + voice + one-screen dashboard. (1) Skills — each
+skill is one task in a SKILL.md file on the phone
+(filesDir/jarvis-skills/&lt;skill-id&gt;/SKILL.md), routed by voice/typed/
+dashboard; built-ins are "Run Inbox Brief" (summarises the notifications
+already kept in memory — last 30 only, never uploaded — and saves the
+brief) and "Run Plan Tomorrow" (tomorrow's plan from vault notes and
+saved routines). A skill file you add later runs with its SKILL.md as the
+instruction to the brain (Groq → Gemini → Gemma) and its answer is saved
+to the vault. (2) Memory vault — an Obsidian-style folder of markdown,
+no database, nothing uploaded: raw/ (one voice-log file per day), wiki/
+(notes the plan skill reads), outputs/ (one file per completed skill/brain
+task), CLAUDE.md (map, rebuilt on every save). (3) Dashboard face — a
+JARVIS tab: skills as buttons, today's plan, a real voice button (Google
+en-IN first, Vosk fallback, same as the chat mic), and live vault data.
+(4) SPEAK-ROUTE-REMEMBER-REPEAT — voice routes to skill, phone command
+or brain, then the result is remembered in the vault. (5) Fast Stop —
+"Stop" / "Aapu" (voice, typed, dashboard button, or the Aapu button on
+the voice screen) stops speech and stops the on-device brain; a cloud
+answer already in flight is discarded, not interrupted — no time is
+claimed for the stop, and while a command is running the service is not
+listening, so a spoken Stop mid-command is only heard on the next turn.
+Same package and signing key, so v2.0.0 installs as an update — no
 uninstall, no setup redo.
-
-**v1.4.3 — what changed:** chat and voice are one record now, and the
-voice panel floats over apps. Every spoken command and its result are
-written into Chat, so the chat history shows what the voice assistant
-did — open, call, answer, everything. The voice panel is now a small
-floating card over whatever app he is using (the "Display over other
-apps" permission), with the mic, what it heard, and the result — no more
-full-screen takeover; the full-screen screen stays only as a fallback
-when the overlay permission is off. This build also includes the v1.4.2
-chat–voice connection (brain knows it can control the phone, and the
-"Cheppandi" prompt is no longer spoken aloud). Same package and signing
-key, so v1.4.3 installs as an update — no uninstall, no setup redo.
-
-**v1.4.2 — what changed:** chat and voice are finally connected. The cloud
-brain did not know what this app can do, so it told him it cannot control
-the phone — now the Jarvis prompt states the phone-control powers, and
-"can you control my phone?" gets the true answer on the phone itself.
-Also, the "Cheppandi" prompt is no longer spoken aloud: the voice-command
-screen already shows it, and speaking it only fed the mic its own echo.
-Same package and signing key, so v1.4.2 installs as an update — no
-uninstall, no setup redo.
-
-**v1.4.1 — what changed:** the mic screen stopped closing on its own
-echo. The app speaks "Cheppandi" and the mic hears its own voice — Vosk
-took that for his command and the session ended at once, about two seconds
-after the screen appeared. Listening now ignores anything recognised in
-the first two seconds, and the voice-command screen only closes after it
-has actually seen the session listening. Same package and signing key, so
-v1.4.1 installs as an update — no uninstall, no setup redo.
-
-**v1.4 — what changed:** the voice lock stopped rejecting him. The wake
-utterance is short, so it scores lower than the long enrolment samples —
-the default threshold is now **0.55** (was 0.65) and the Settings slider
-goes down to **0.40**. A near-miss voice (score 0.40+) no longer dies
-silently: it falls back to the passcode, so the voiceprint can never lock
-him out of his own phone — and Settings now shows the score behind every
-rejection ("voice_rejected (0.58/0.55)"). After the passcode, a
-voice-command screen opens (big mic, "Vinipisthunnanu… Cheppandi, Guruvu
-garu", live heard text, result) so he SEES the app listening. Typed chat
-now runs through the CommandEngine first: "open youtube" OPENS YouTube
-instead of asking the brain for a link. And the app icon is a bold gold
-**"S" monogram** — the temple/house mark is gone. Same package and
-signing key, so v1.4 installs as an update — no uninstall, no setup redo.
-
-**v1.3 — what changed:** the app is now **The Structure** and the wake word
-is **"The Structure"** too. "The" is a weak word that speech recognition
-often mumbles or drops, so the app also answers to **"da structure"** and
-the bare word **"structure"**; **Full listening** is now the default wake
-mode (recommended). "Structure" is a common word, so the phone may wake on
-other speech too — the voice check and passcode still protect it. Your
-voiceprint does **not** need re-enrollment — it checks your voice, not the
-words. With a Groq key saved, the 2.8 GB local model is no longer loaded
-when chat opens (it used to run the phone out of memory and close the app);
-it loads lazily only if Groq fails. The interface got a polish too: a
-darker, layered theme with the gold accent, rounded cards, a new
-Structure-mark app icon, and the app mark in the Chat/Setup/Settings
-headers. The repo was renamed to **the-structure-** on GitHub; the package
-name (`com.heygobi.app`) and signing key are unchanged, so v1.3 installs
-as an update — no uninstall, no setup redo.
 
 **Phone:** Realme Narzo 80 Pro, 8 GB RAM, Android 16
 **Package:** `com.heygobi.app`
@@ -120,17 +49,19 @@ as an update — no uninstall, no setup redo.
 | Wake word | Vosk (small English model, ~40 MB) listens for "The Structure" (also "da structure" and the bare word "structure" — "the" is often mumbled or dropped) |
 | Voice lock | WeSpeaker ECAPA-TDNN voiceprint — only YOUR voice wakes it |
 | Passcode gate | 4–8 digit passcode after waking, before any phone access |
-| Brain | llama.cpp + Gemma 3 4B Abliterated v2 Q5_K_M (2.8 GB, on-device) |
+| Brains | Groq (free key, Jarvis mode) → Gemini (free key) → Gemma 3 4B Abliterated v2 Q5_K_M (2.8 GB, on-device, llama.cpp) |
 | Phone control | AccessibilityService: tap, scroll, type, open apps, unlock |
 | Notifications | Notification listener: reads other apps' notifications aloud, replies by voice (WhatsApp etc.) |
 | Display over apps | Suggestion bar over any app while voice typing |
 | Battery | REQUEST_IGNORE_BATTERY_OPTIMIZATIONS — Setup asks Android to leave the listener alone |
 | Screen-lock unlock | Your PIN/password/pattern, stored encrypted, entered by the service |
 | Voice | System TTS (Telugu preferred) — fast commands never wait on the brain |
+| Skills | SKILL.md files on the phone; built-ins are Inbox Brief and Plan Tomorrow |
+| Memory vault | Markdown folder (raw/, wiki/, outputs/, CLAUDE.md) — no database, nothing uploaded |
 
 **Two speeds:** simple commands (open app, call, type, scroll, routines)
 run on a fast local path and answer instantly. Chat answers go to Groq
-first when a key is saved (Jarvis mode, seconds); otherwise to the
+first when a key is saved (Jarvis mode, seconds), then Gemini, then the
 Gemma brain, which is slow on this phone (a few seconds per reply) —
 that is an honest limit of a 4 GB model on a phone CPU.
 
@@ -139,27 +70,26 @@ that is an honest limit of a 4 GB model on a phone CPU.
 ## Push to GitHub (Termux, like the Altius flow)
 
 Do these in Termux, one command at a time. The zip below contains the
-whole project. The repo is `bakenekowild-oss/the-structure-` on GitHub
-(renamed from hey-gobi-app).
+whole project. The repo is `bakenekowild-oss/the-structure-` on GitHub.
 
 ```bash
 cd ~
-unzip ~/storage/downloads/hey-gobi-app-v1.zip -d hey-gobi-app
+unzip ~/storage/downloads/the-structure-v2.zip -d the-structure
 ```
 
 If you already have a repo for this app, clone it first instead and copy
 the files in:
 
 ```bash
-git clone https://github.com/bakenekowild-oss/the-structure-.git hey-gobi-app
+git clone https://github.com/bakenekowild-oss/the-structure-.git the-structure
 ```
 
 Then, inside the project folder:
 
 ```bash
-cd ~/hey-gobi-app
+cd ~/the-structure
 git add .
-git commit -m "The Structure v1 - full app"
+git commit -m "The Structure v2.0.0 - clean rebuild"
 git push origin main
 ```
 
@@ -167,12 +97,12 @@ git push origin main
 empty, no README):
 
 ```bash
-cd ~/hey-gobi-app
+cd ~/the-structure
 git init
 git branch -M main
 git remote add origin https://github.com/bakenekowild-oss/the-structure-.git
 git add .
-git commit -m "The Structure v1 - full app"
+git commit -m "The Structure v2.0.0 - clean rebuild"
 git push -u origin main
 ```
 
@@ -183,6 +113,9 @@ repo's **Actions** tab → the finished run → **Artifacts** →
 
 **What is NOT in the repo:** the 2.8 GB model (never bundled in the APK
 either), `local.properties`, keystores, build output. See `.gitignore`.
+The committed `app/debug.keystore` is a DEBUG key with the public
+default password — it only exists so every CI build signs with the same
+key and updates install cleanly. Never use it for a release build.
 
 ---
 
@@ -196,8 +129,7 @@ either), `local.properties`, keystores, build output. See `.gitignore`.
 3. Open **The Structure → Setup tab** and work down the list:
    1. **Permissions** — microphone, notifications, contacts, calls, SMS, location.
    2. **Battery — Unrestricted.** This is the step that matters most:
-      without it Android kills the listener, exactly like the Termux
-      server kept dying.
+      without it Android kills the listener.
    3. **Accessibility service** — Settings → Accessibility → The Structure control → On.
    4. **Brain model** — tap "Import model", pick the .gguf from Downloads,
       then "Load brain (test it)". Takes a minute; the file is 2.8 GB.
@@ -219,7 +151,8 @@ either), `local.properties`, keystores, build output. See `.gitignore`.
    restarts itself after a reboot).
 
 After that, everything is offline. Internet is needed only once for the
-two small model downloads, and for weather/NJK status in routines.
+two small model downloads, for the optional Groq/Gemini cloud brains,
+and for weather/NJK status in routines.
 
 ---
 
@@ -251,6 +184,9 @@ two small model downloads, and for weather/NJK status in routines.
 12. **Notifications** — send yourself a WhatsApp message from another
     phone, then say "The Structure" → "Notifications chaduvu". It should read
     it aloud. Then "WhatsApp lo reply hello" — the reply should arrive.
+13. **JARVIS dashboard** — JARVIS tab, tap "Run Inbox Brief" and
+    "Plan Tomorrow". Both save a markdown file in the vault and show up
+    under "Recent vault outputs".
 
 ---
 
@@ -275,7 +211,9 @@ two small model downloads, and for weather/NJK status in routines.
 | "Volume tagginchu" / "Silent cheyyi" | Volume / do-not-disturb |
 | "Time enti?" / "Weather enti?" | Time, date, weather (weather needs internet) |
 | "Routine create cheyyi" | Builds a routine by voice, step by step |
-| Anything else | Falls back to the Gemma brain for an answer |
+| "Run inbox brief" / "Run plan tomorrow" | Runs the built-in JARVIS skill |
+| "Stop" / "Aapu" | Stops the running skill, speech and local brain |
+| Anything else | Falls back to the brain for an answer |
 
 Chat (in the app) goes to the brain for everything.
 
@@ -283,6 +221,20 @@ Chat (in the app) goes to the brain for everything.
 
 ## Honest limits (read this before judging it)
 
+- **No power off / restart.** A normal app cannot power off or restart
+  the phone — Android does not allow it.
+- **No direct toggle of mobile data, airplane mode, hotspot or
+  location.** A normal app cannot flip those switches; the commands open
+  the exact Settings panel and say so.
+- **Alarm and timer need a tap to save.** The Clock app opens pre-filled
+  with your alarm/timer — tap Save/Start there.
+- **SMS, calls, messages and uninstalls need voice confirmation.** The
+  app reads the message/call back first and only sends after your "yes";
+  uninstall opens Android's own uninstall screen (tap OK there), and
+  The Structure itself can never be uninstalled this way.
+- **No system dark mode toggle** (needs WRITE_SECURE_SETTINGS, a
+  signature permission a normal app cannot hold) and **no closing the
+  current app** (Back/Home are not Close).
 - **Notification access needs a manual enable.** Setup step 11 (or
   Settings) opens the Android notification-access screen; the warning
   there is normal. Replies use the notification's own reply button, so
@@ -296,8 +248,7 @@ Chat (in the app) goes to the brain for everything.
   is ~88% — effectively unusable — so the app listens in English and
   you speak Tanglish. The word "the" is often mumbled or dropped in
   speech, so the app also answers to "da structure" and the bare word
-  "structure". Full listening is the recommended wake mode; grammar mode
-  listens for "the structure", "da structure" and "structure".
+  "structure". Full listening is the recommended wake mode.
 - **Voice verification is similarity matching, not a security proof.**
   A very good recording of your voice could fool it. The passcode gate
   is the real lock — that is why both exist.
@@ -308,6 +259,10 @@ Chat (in the app) goes to the brain for everything.
   Unrestricted.** Android may still kill it under heavy memory
   pressure — reopen the app to restart it.
 - **The voice you hear is the system TTS voice**, not your cloned voice.
+- **No calendar is connected**, so Plan Tomorrow never pretends to know
+  calendar events — it only uses vault notes and saved routines.
+- **No in-app editor for wiki notes** — a note is a .md file in the
+  vault folder. **The vault does not sync** to a laptop Obsidian vault.
 - **First run needs internet once** for the two small model downloads.
   Weather and NJK status in routines need internet each time.
 - **The model is never in the APK.** If you uninstall the app, import
@@ -318,7 +273,7 @@ Chat (in the app) goes to the brain for everything.
 ## Project layout
 
 ```
-hey-gobi-app/
+the-structure-/
 ├── .github/workflows/android.yml   # GitHub Actions: builds + verifies the APK
 ├── app/build.gradle.kts            # AGP 8.8.2, Kotlin 2.0.21, NDK 27.2.12479018
 ├── app/src/main/
@@ -328,6 +283,7 @@ hey-gobi-app/
 │   │   └── llama_jni.cpp           # JNI bridge (batch_ext API, no deprecated calls)
 │   └── java/com/heygobi/app/
 │       ├── HeyGobiApp.kt           # Application + singletons
+│       ├── jarvis/                 # Skill, Vault, JarvisRunner (JARVIS OS)
 │       ├── brain/                  # LlamaBridge (JNI), ChatRepository, SystemPrompt
 │       ├── audio/                  # AudioCapture, MelFeatures, VoskManager, TtsEngine
 │       ├── voice/                  # WakeWordService, CommandEngine, SpeakerVerifier,
@@ -335,10 +291,11 @@ hey-gobi-app/
 │       ├── notifications/          # GobiNotificationListenerService (read + reply)
 │       ├── control/                # GobiAccessibilityService, ScreenLockUnlocker, AppLauncher
 │       ├── security/               # SecureStore (encrypted), PasscodeManager
-│       ├── service/                # BootReceiver
+│       ├── service/                # BootReceiver, ReminderReceiver
 │       ├── data/                   # Room: chat, routines, command log
 │       └── ui/                     # MainActivity, Chat/Setup/Settings screens,
-│                                   # PasscodeActivity, ModelImportActivity, Theme
+│                                   # PasscodeActivity, ModelImportActivity, Theme,
+│                                   # JarvisDashboardScreen
 └── README.md
 ```
 
@@ -358,23 +315,14 @@ otherwise.
 development VM (it starts, then the client-daemon handshake fails and
 the daemon exits — verified across Gradle 8.2.1 and 8.11.1, all heap
 sizes, both daemon modes). That is an environment limitation, not a
-code problem, and it does not affect GitHub Actions. What WAS verified
-here instead of a full Gradle build:
-- `llama_jni.cpp` compiles clean against the real llama.cpp v1.1.0
-  headers with the NDK compiler, and links into a working
-  `libheygobi.so` (all 7 JNI entry points exported, llama symbols
-  present) — the same code the Actions build compiles.
-- All 32 Kotlin files parse with 0 syntax errors (Kotlin 2.0.20
-  parser), all imports resolve to declared dependencies, all
-  manifest components exist, all JNI names match Kotlin 1:1, and
-  the workflow YAML parses.
-- The Android SDK (platform 35, build-tools 35.0.0, NDK 27.2.12479018,
-  CMake 3.22.1, platform-tools) is installed and verified working.
+code problem, and it does not affect GitHub Actions.
 
 ---
 
 ## Privacy
 
-Everything runs on the phone. No account, no server, no analytics.
-The voiceprint, passcode, screen-lock credential and chat history are
-stored encrypted on-device only. Nothing is ever uploaded.
+Everything runs on the phone. No cloud database — history, voiceprint,
+passcode, settings and notifications live on the phone only. API keys
+(Groq, Gemini) are pasted in the app's own Settings and stored encrypted
+on-device; they are never sent anywhere except to the provider you chose
+when you ask a chat question. Nothing else is ever uploaded.

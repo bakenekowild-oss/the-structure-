@@ -13,8 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -53,14 +55,21 @@ import com.heygobi.app.brain.GroqClient
 import com.heygobi.app.data.CommandLogEntity
 import com.heygobi.app.notifications.GobiNotificationListenerService
 import com.heygobi.app.security.SecureStore
+import com.heygobi.app.voice.WakeWordService
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Settings: wake mode, voice-lock strictness, voice test, routines,
- * recent commands, chat history, and the honest limits of the app.
+ * Settings (v2.0.0 rebuild): wake mode, voice-lock strictness, cloud
+ * brain keys, passcode change, emergency contact, listening on/off,
+ * routines, recent commands, chat history, and the honest limits of
+ * the app.
+ *
+ * Keys are pasted in the app only and stored encrypted on the phone in
+ * SecureStore — never in chat, never in the repo. The Gemini key is the
+ * user's own Google AI Studio key.
  */
 @Composable
 fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
@@ -80,9 +89,10 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
     @Suppress("UNUSED_VARIABLE")
     val unusedTick = tick
     val notificationOk = GobiNotificationListenerService.isEnabled(context)
+    val listeningOn = WakeWordService.isRunning
     var wakeMode by remember {
-        // Default is Full listening (v1.3): "the" is a weak word that
-        // Vosk often drops or mumbles, so it is the reliable mode for
+        // Default is Full listening: "the" is a weak word that Vosk
+        // often drops or mumbles, so Full is the reliable mode for
         // "The Structure". Nothing stored yet means "full".
         mutableStateOf(app.secureStore.getString(SecureStore.KEY_WAKE_MODE) ?: "full")
     }
@@ -93,10 +103,11 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
     var groqKey by remember { mutableStateOf(app.groqClient.savedKey() ?: "") }
     var groqOn by remember { mutableStateOf(app.groqClient.hasKey()) }
     var groqMessage by remember { mutableStateOf("") }
-    // v1.5.0: Gemini, the second cloud brain (merged from the Termux Jarvis).
     var geminiKey by remember { mutableStateOf(app.geminiClient.savedKey() ?: "") }
     var geminiOn by remember { mutableStateOf(app.geminiClient.hasKey()) }
     var geminiMessage by remember { mutableStateOf("") }
+    var showPasscodeDialog by remember { mutableStateOf(false) }
+    var showEmergencyDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         recent = app.database.commandLogDao().getRecent(15)
@@ -127,6 +138,31 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.padding(start = 12.dp)
                 )
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Listening", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (listeningOn) "Listening is ON — say \"The Structure\" anywhere."
+                        else "Listening is OFF — the phone will not wake on voice.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(onClick = {
+                        if (WakeWordService.isRunning) WakeWordService.stop(context)
+                        else WakeWordService.start(context)
+                        tick++
+                    }) {
+                        Text(if (listeningOn) "Stop listening" else "Start listening")
+                    }
+                }
             }
         }
 
@@ -185,7 +221,8 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                     Text("Jarvis mode (Groq API key)", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "Free key from console.groq.com — stays on your phone, sent only to api.groq.com. " +
-                        "Leave empty to use the on-device brain only.",
+                        "Leave empty to use the on-device brain only. Groq is a cloud AI provider; " +
+                        "it is not Grok.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
@@ -255,10 +292,11 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Gemini brain (Google AI Studio key)", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Second cloud brain, from the Termux Jarvis. Free key from " +
-                        "Google AI Studio (aistudio.google.com) — stays on your phone, " +
-                        "sent only to generativelanguage.googleapis.com. Leave empty " +
-                        "to skip it. Order is always Groq first, then Gemini, then " +
+                        "Second cloud brain. Paste your own free key from Google AI " +
+                        "Studio (aistudio.google.com) — it stays on your phone in " +
+                        "SecureStore under ${SecureStore.KEY_GEMINI_API_KEY}, sent only to " +
+                        "generativelanguage.googleapis.com. Never share it in chat. Leave " +
+                        "empty to skip it. Order is always Groq first, then Gemini, then " +
                         "the on-device brain.",
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -330,7 +368,7 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                     Text(
                         "How close a voice must match yours to wake the phone. " +
                         "Higher = stricter (fewer false wakes, but your voice " +
-                        "must be clear). Default 0.55.",
+                        "must be clear). Default 0.55, never below 0.40.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text("Threshold: ${"%.2f".format(threshold)}")
@@ -344,6 +382,49 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                     OutlinedButton(onClick = {
                         app.ttsEngine.speak("The Structure ready. Nenu vinipisthunnanu.")
                     }) { Text("Test voice") }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("App passcode", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "The 4–8 digit passcode The Structure asks for after waking, " +
+                        "before taking phone access. Changing it needs the current passcode.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(onClick = { showPasscodeDialog = true }) { Text("Change passcode") }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Emergency contact", style = MaterialTheme.typography.titleMedium)
+                    val emergencyName = app.secureStore.getString(SecureStore.KEY_EMERGENCY_NAME)
+                    val emergencyNumber = app.secureStore.getString(SecureStore.KEY_EMERGENCY_NUMBER)
+                    Text(
+                        if (emergencyNumber.isNullOrBlank()) {
+                            "Not set — saying \"Help\" will not call anyone yet."
+                        } else {
+                            "Saying \"Help\" calls ${emergencyName ?: "Emergency"} ($emergencyNumber) at once, no confirmation."
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(onClick = { showEmergencyDialog = true }) { Text("Set emergency contact") }
                 }
             }
         }
@@ -464,10 +545,19 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("About & honest limits", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "The Structure v1.6.0 — on-device brain, with two optional cloud brains " +
+                        "The Structure v2.0.0 — JARVIS OS on-device, with two optional cloud brains " +
                         "(Groq first, then Gemini — Jarvis mode). No accounts, no subscriptions, never expires. " +
                         "Brain: Gemma 3 4B Abliterated v2 (Q5_K_M) on-device.\n\n" +
-                        "• Full phone control by voice (v1.6.0): media play/pause/next/previous/stop, " +
+                        "• JARVIS OS: skills as SKILL.md files on the phone, a markdown "
+                        "memory vault (raw/, wiki/, outputs/ + CLAUDE.md map — no database, nothing "
+                        "uploaded), and a JARVIS dashboard tab with skills as buttons, today's plan, "
+                        "a voice button and live vault data. Say \"run inbox brief\" for a summary of "
+                        "the notifications kept in memory, or \"run plan tomorrow\" for tomorrow's plan "
+                        "from vault notes and saved routines — no calendar is connected, so the plan "
+                        "never pretends to know calendar events. \"Stop\" / \"Aapu\" cancels the running "
+                        "skill, stops speech and stops the on-device brain; a cloud answer already in "
+                        "flight is discarded, not interrupted.\n\n" +
+                        "• Full phone control by voice: media play/pause/next/previous/stop, " +
                         "\"play <song>\" (YouTube search — tap the video to play it), open any website " +
                         "(\"open youtube.com\"), camera, gallery, files, settings, contacts, dialer, " +
                         "clock, alarm and timer (Clock app opens pre-filled — tap Save/Start there), " +
@@ -485,7 +575,7 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                         "• Wake word is \"The Structure\" — say it anywhere to wake the " +
                         "phone. Full listening is recommended: \"the\" is often mumbled " +
                         "or dropped, so the app also answers to \"da structure\" and the " +
-                        "bare word \"structure\". \"Structure\" is a common word, so the " +
+                        "bare word “structure”. \"Structure\" is a common word, so the " +
                         "phone may wake on other speech too — the voice check and " +
                         "passcode still protect it. Your voiceprint does not need " +
                         "re-enrollment: it checks your voice, not the words.\n\n" +
@@ -513,6 +603,13 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+
+    if (showPasscodeDialog) {
+        PasscodeChangeDialog(app, onDismiss = { showPasscodeDialog = false; tick++ })
+    }
+    if (showEmergencyDialog) {
+        EmergencyContactDialog(app, onDismiss = { showEmergencyDialog = false; tick++ })
     }
 }
 
@@ -557,6 +654,104 @@ private fun WakeModeOption(
             }
         }
     }
+}
+
+/** Change the app passcode: the current passcode must verify first. */
+@Composable
+private fun PasscodeChangeDialog(app: HeyGobiApp, onDismiss: () -> Unit) {
+    var current by remember { mutableStateOf("") }
+    var first by remember { mutableStateOf("") }
+    var second by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Change app passcode") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Enter the current passcode, then the new 4–8 digit passcode twice.")
+                OutlinedTextField(
+                    value = current,
+                    onValueChange = { current = it.filter(Char::isDigit).take(8) },
+                    label = { Text("Current passcode") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation()
+                )
+                OutlinedTextField(
+                    value = first,
+                    onValueChange = { first = it.filter(Char::isDigit).take(8) },
+                    label = { Text("New passcode") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation()
+                )
+                OutlinedTextField(
+                    value = second,
+                    onValueChange = { second = it.filter(Char::isDigit).take(8) },
+                    label = { Text("Confirm new passcode") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation()
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when {
+                    !app.passcodeManager.verify(current) -> error = "Current passcode is wrong."
+                    first.length < 4 -> error = "New passcode needs at least 4 digits."
+                    first != second -> error = "New passcodes do not match."
+                    else -> {
+                        app.passcodeManager.setPasscode(first)
+                        onDismiss()
+                    }
+                }
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/** Emergency contact: saying "Help" calls this person at once. */
+@Composable
+private fun EmergencyContactDialog(app: HeyGobiApp, onDismiss: () -> Unit) {
+    var name by remember {
+        mutableStateOf(app.secureStore.getString(SecureStore.KEY_EMERGENCY_NAME) ?: "")
+    }
+    var number by remember {
+        mutableStateOf(app.secureStore.getString(SecureStore.KEY_EMERGENCY_NUMBER) ?: "")
+    }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Emergency contact") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Saying \"Help\" calls this person immediately, with no confirmation.")
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("Name") }
+                )
+                OutlinedTextField(
+                    value = number,
+                    onValueChange = { number = it.filter { c -> c.isDigit() || c == '+' }.take(15) },
+                    label = { Text("Phone number") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (number.length < 10) {
+                    error = "Enter a valid phone number."
+                    return@TextButton
+                }
+                app.secureStore.putString(SecureStore.KEY_EMERGENCY_NAME, name.ifBlank { "Emergency" })
+                app.secureStore.putString(SecureStore.KEY_EMERGENCY_NUMBER, number)
+                onDismiss()
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 private fun formatTime(ms: Long): String {

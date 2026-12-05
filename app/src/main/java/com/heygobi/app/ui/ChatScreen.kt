@@ -40,28 +40,41 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.heygobi.app.HeyGobiApp
 import com.heygobi.app.R
+import com.heygobi.app.audio.AudioCapture
+import com.heygobi.app.audio.GoogleSpeech
 import com.heygobi.app.brain.ChatRepository
 import com.heygobi.app.security.SecureStore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.vosk.Model
+import org.vosk.Recognizer
 import java.io.File
 
 /**
- * Chat with the brain (v1: button-tap + mic chat).
- * Since v1.2, a saved Groq key ("Jarvis mode") answers first — in seconds —
- * and the on-device brain is the fallback; without a key the local brain
- * answers alone. Local replies stream in token by token; the local brain
- * is slow on this phone (a few seconds per reply).
- * Since v1.3, with a Groq key saved the local model is NOT loaded when
- * chat opens: loading the 2.8 GB model on every open ran the phone out of
- * memory and killed the app. It loads lazily only if a Groq request fails
- * (see ChatRepository).
+ * Chat with the brain (v2.0.0 rebuild).
+ *
+ * With a saved Groq or Gemini key ("Jarvis mode") the cloud answers
+ * first — in seconds — and the on-device brain is the fallback; without
+ * a key the local brain answers alone. Local replies stream in token by
+ * token; the local brain is slow on this phone (a few seconds per reply).
+ *
+ * The 2.8 GB local model is NOT loaded when chat opens: loading it on
+ * every open ran the phone out of memory and killed the app. It loads
+ * lazily only if both cloud brains fail (see ChatRepository).
+ *
+ * Typed text goes through ChatRepository.send, which tries the command
+ * engine (CommandEngine.tryCommand) BEFORE any brain — "open youtube"
+ * opens YouTube instead of asking the brain for a link.
  */
 @Composable
 fun ChatScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     val messages by app.chatRepository.messages.collectAsState()
     val isReplying by app.chatRepository.isReplying.collectAsState()
     val loadProgress by app.llamaBridge.loadProgress.collectAsState()
@@ -71,22 +84,23 @@ fun ChatScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    // The cloud keys are read live on every composition, so the header always
-    // shows which brain is actually answering: Jarvis mode when a key is
-    // saved, the on-device Gemma line only when the local brain is the
-    // active brain (no key saved).
+    // The cloud keys are read live on every composition, so the header
+    // always shows which brain is actually answering: Jarvis mode when a
+    // key is saved, the on-device Gemma line only when the local brain is
+    // the active brain (no key saved).
     val hasGroqKey = app.chatRepository.hasGroqKey()
     val hasGeminiKey = app.chatRepository.hasGeminiKey()
     val hasCloudKey = hasGroqKey || hasGeminiKey
 
-    // Chat is allowed when the local brain is ready, or when a cloud key is
-    // saved (Jarvis mode) — the cloud answers without the local model loaded.
+    // Chat is allowed when the local brain is ready, or when a cloud key
+    // is saved (Jarvis mode) — the cloud answers without the local model
+    // loaded.
     val canChat = brainState == BrainState.READY || brainState == BrainState.JARVIS || hasCloudKey
 
     LaunchedEffect(Unit) {
-        // Jarvis mode (v1.3, v1.5.0): a cloud brain answers chat, so the
-        // 2.8 GB local model is NOT loaded here at all. It loads lazily
-        // only if both cloud brains fail (see ChatRepository.ensureLocalLoaded).
+        // Jarvis mode: a cloud brain answers chat, so the 2.8 GB local
+        // model is NOT loaded here at all. It loads lazily only if both
+        // cloud brains fail (see ChatRepository.ensureLocalLoaded).
         if (app.chatRepository.hasGroqKey() || app.chatRepository.hasGeminiKey()) {
             brainState = BrainState.JARVIS
             return@LaunchedEffect
@@ -116,7 +130,8 @@ fun ChatScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
         scope.launch { app.chatRepository.send(clean) }
     }
 
-    // One status line for the header, derived from the same state as before.
+    // One status line for the header, derived from the same state as the
+    // brain check above.
     val statusText = when (brainState) {
         BrainState.CHECKING, BrainState.LOADING ->
             "Brain loading… ${(loadProgress * 100).toInt()}%"
@@ -133,7 +148,7 @@ fun ChatScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
     }
 
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        // Brand header: the Structure mark + name + live brain status.
+        // Brand header: the gold "S" mark + name + live brain status.
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -241,7 +256,7 @@ fun ChatScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                     if (listening || !canChat) return@IconButton
                     listening = true
                     scope.launch {
-                        val heard = VoiceInputHelper(app).listenOnce(12_000)
+                        val heard = listenOnceWithFallback(app, context, 12_000L)
                         listening = false
                         if (!heard.isNullOrBlank()) send(heard)
                     }
@@ -300,4 +315,68 @@ private fun MessageBubble(msg: ChatRepository.Message) {
             )
         }
     }
+}
+
+// ------------------------------------------------------------------
+// Shared one-shot voice input (chat mic, spoken passcode, dashboard
+// mic): Google's Indian-English recognizer first, on-device Vosk
+// second. Google hears the user's accent far better than the small
+// Vosk model; Vosk is the offline fallback, and its word-confidence is
+// checked so mumbled noise is not returned as if it were words.
+// ------------------------------------------------------------------
+
+private const val MIN_VOSK_CONFIDENCE = 0.30f
+
+/**
+ * Listens once and returns the recognised text, or null when nothing
+ * was heard. The context passed in is a plain captured Context (never
+ * an Activity `this` from inside a coroutine); GoogleSpeech only needs
+ * it to create the recognizer.
+ */
+internal suspend fun listenOnceWithFallback(
+    app: HeyGobiApp,
+    context: android.content.Context,
+    timeoutMs: Long = 12_000L
+): String? {
+    val google = try {
+        withTimeoutOrNull(timeoutMs) { GoogleSpeech.listenOnce(context) }
+    } catch (_: Exception) {
+        null
+    }
+    if (!google.isNullOrBlank()) return google
+    return listenOnceVosk(app, timeoutMs)
+}
+
+private suspend fun listenOnceVosk(app: HeyGobiApp, timeoutMs: Long): String? {
+    val vosk = app.voskManager
+    if (!vosk.isModelReady()) return null
+    val model: Model = vosk.createModel() ?: return null
+    val recognizer: Recognizer = vosk.createRecognizer(model, null)
+    val capture = AudioCapture(app)
+    var result: String? = null
+    try {
+        withTimeoutOrNull(timeoutMs) {
+            val started = capture.start { chunk, length ->
+                if (result != null) return@start
+                val finalReady = try {
+                    vosk.feed(recognizer, chunk, length)
+                } catch (_: Exception) {
+                    false
+                }
+                if (finalReady) {
+                    val parsed = vosk.parseFinalResult(vosk.finalResult(recognizer))
+                    if (parsed.avgConfidence >= MIN_VOSK_CONFIDENCE) {
+                        result = parsed.text.trim().ifEmpty { null }
+                    }
+                }
+            }
+            if (!started) return@withTimeoutOrNull
+            while (result == null) delay(100)
+        }
+    } finally {
+        runCatching { capture.stop() }
+        runCatching { recognizer.close() }
+        runCatching { model.close() }
+    }
+    return result
 }

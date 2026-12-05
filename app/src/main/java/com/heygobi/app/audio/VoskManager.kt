@@ -160,11 +160,7 @@ class VoskManager(private val context: Context) {
 
     fun createModel(): Model? {
         if (!isModelReady()) return null
-        return try {
-            Model(modelDir.absolutePath)
-        } catch (_: Exception) {
-            null
-        }
+        return runCatching { Model(modelDir.absolutePath) }.getOrNull()
     }
 
     /** Creates a recognizer. [grammar] is a JSON array string, or null for the full language model. */
@@ -185,12 +181,12 @@ class VoskManager(private val context: Context) {
     fun finalResult(recognizer: Recognizer): String = recognizer.result
 
     /**
-     * v1.4.4: one final result, parsed once — the text AND the
-     * word-level confidence. The recognizer's result JSON carries a
-     * "result" array of {word, conf, start, end}; the average conf
-     * tells whether Vosk actually heard words or just mumbled noise.
-     * When the JSON carries no word entries, confidence is 1 — trust
-     * the text (older result shapes have no confidences at all).
+     * One final result, parsed once — the text AND the word-level
+     * confidence. The recognizer's result JSON carries a "result" array
+     * of {word, conf, start, end}; the average conf tells whether Vosk
+     * actually heard words or just mumbled noise. When the JSON carries
+     * no word entries, confidence is 1 — trust the text (older result
+     * shapes have no confidences at all).
      */
     data class FinalResult(val text: String, val avgConfidence: Float)
 

@@ -19,6 +19,7 @@ import com.heygobi.app.HeyGobiApp
 import com.heygobi.app.R
 import com.heygobi.app.audio.AudioCapture
 import com.heygobi.app.audio.GoogleSpeech
+import com.heygobi.app.audio.VoskManager
 import com.heygobi.app.control.GobiAccessibilityService
 import com.heygobi.app.control.ScreenLockUnlocker
 import com.heygobi.app.data.CommandLogEntity
@@ -187,6 +188,9 @@ class WakeWordService : Service(), VoiceIO {
         app = applicationContext as HeyGobiApp
         capture = AudioCapture(this)
         commandEngine = CommandEngine(this, app)
+        // Voice confirmations ("yes") listen through this service's
+        // recogniser; typed chat leaves the hook null and declines safely.
+        commandEngine.listenHook = { timeoutMs -> listen(timeoutMs) }
         createNotificationChannel()
         startForeground(
             NOTIFICATION_ID,
@@ -216,22 +220,10 @@ class WakeWordService : Service(), VoiceIO {
         voiceOverlay?.hide()
         voiceOverlay?.release()
         voiceOverlay = null
-        try {
-            capture.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            recognizer?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            model?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        } catch (_: Exception) {
-        }
+        runCatching { capture.stop() }
+        runCatching { recognizer?.close() }
+        runCatching { model?.close() }
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -274,31 +266,21 @@ class WakeWordService : Service(), VoiceIO {
      */
     private fun wakeGrammar(): String? {
         val mode = app.secureStore.getString(SecureStore.KEY_WAKE_MODE, "full")
-        return if (mode == "full") null else com.heygobi.app.audio.VoskManager.WAKE_GRAMMAR
+        return if (mode == "full") null else VoskManager.WAKE_GRAMMAR
     }
 
     /** Full language graph for command listening: hear everything. */
     private fun setCommandGrammar() {
-        try {
-            recognizer?.setGrammar("[]")
-        } catch (_: Exception) {
-        }
+        runCatching { recognizer?.setGrammar("[]") }
     }
 
     /** Back to the wake grammar (or the full graph in full-listening mode). */
     private fun setWakeGrammar() {
-        try {
-            recognizer?.setGrammar(wakeGrammar() ?: "[]")
-        } catch (_: Exception) {
-        }
+        runCatching { recognizer?.setGrammar(wakeGrammar() ?: "[]") }
     }
 
     private fun feed(recognizer: Recognizer, chunk: ShortArray, length: Int): Boolean =
-        try {
-            app.voskManager.feed(recognizer, chunk, length)
-        } catch (_: Exception) {
-            false
-        }
+        runCatching { app.voskManager.feed(recognizer, chunk, length) }.getOrDefault(false)
 
     /**
      * The single audio router. Every chunk goes through the current
@@ -459,12 +441,11 @@ class WakeWordService : Service(), VoiceIO {
         val passIntent = Intent(this, PasscodeActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        try {
-            startActivity(passIntent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Could not open passcode screen", e)
-            return false
-        }
+        runCatching { startActivity(passIntent) }
+            .onFailure { e ->
+                Log.e(TAG, "Could not open passcode screen", e)
+                return false
+            }
         val result = withTimeoutOrNull(PASSCODE_TIMEOUT_MS) {
             SessionState.passcodeResult.first { it != null }
         }
@@ -494,11 +475,7 @@ class WakeWordService : Service(), VoiceIO {
             // A missing credential is a clean false, never a crash:
             // the unlocker returns false and the user unlocks by hand.
             val unlocked = withContext(Dispatchers.Default) {
-                try {
-                    ScreenLockUnlocker.unlock(acc, app.secureStore)
-                } catch (_: Exception) {
-                    false
-                }
+                runCatching { ScreenLockUnlocker.unlock(acc, app.secureStore) }.getOrDefault(false)
             }
             if (!unlocked) {
                 app.ttsEngine.speakAndWait("Screen lock open avvaledhu. Meere unlock cheyyandi.")
@@ -519,15 +496,15 @@ class WakeWordService : Service(), VoiceIO {
             voiceOverlay = overlay
             true
         } else {
-            try {
+            runCatching {
                 startActivity(Intent(this, VoiceCommandActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 })
                 true
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 Log.e(TAG, "Could not open voice-command screen", e)
                 false
-            }
+            }.getOrDefault(false)
         }
         // The panel itself says "Cheppandi, Guruvu garu" — speaking it
         // aloud too only feeds the mic its own echo. Speak it only when
@@ -548,11 +525,8 @@ class WakeWordService : Service(), VoiceIO {
         }
         // The spoken command and its result are recorded in Chat — the
         // chat is the record of what the voice assistant did.
-        try {
-            app.chatRepository.recordVoiceExchange(text, resultText)
-        } catch (e: Exception) {
-            Log.e(TAG, "Could not record voice exchange in chat", e)
-        }
+        runCatching { app.chatRepository.recordVoiceExchange(text, resultText) }
+            .onFailure { e -> Log.e(TAG, "Could not record voice exchange in chat", e) }
         SessionState.setCommandResult(resultText.take(140))
         // Let him see the result before the panel closes.
         delay(RESULT_SHOW_MS)
@@ -630,20 +604,16 @@ class WakeWordService : Service(), VoiceIO {
     private suspend fun listenGoogleOnce(budgetMs: Long): String? {
         if (budgetMs <= 1_000L) return null
         googleActive = true
+        runCatching { capture.stop() }
         try {
-            capture.stop()
-        } catch (_: Exception) {
-        }
-        try {
+            // NOTE: inside withTimeoutOrNull, `this` is the CoroutineScope,
+            // never the Service — the explicit service receiver is used.
             return withTimeoutOrNull(budgetMs) { GoogleSpeech.listenOnce(this@WakeWordService) }
         } finally {
             googleActive = false
             if (phase != Phase.STOPPED) {
-                try {
-                    capture.start { chunk, length -> onAudioChunk(chunk, length) }
-                } catch (_: Exception) {
-                    Log.e(TAG, "Could not restart mic capture after Google listen")
-                }
+                runCatching { capture.start { chunk, length -> onAudioChunk(chunk, length) } }
+                    .onFailure { Log.e(TAG, "Could not restart mic capture after Google listen") }
             }
         }
     }

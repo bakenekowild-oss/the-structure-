@@ -36,17 +36,22 @@ import com.heygobi.app.voice.SessionState
 import kotlinx.coroutines.launch
 
 /**
- * The passcode gate, shown over the lock screen after "The Structure" wakes
- * the phone and the voice lock passes.
+ * The passcode gate (v2.0.0 rebuild), shown over the lock screen after
+ * "The Structure" wakes the phone and the voice lock passes.
  *
  * Enter the 4–8 digit passcode on the keypad, or say it aloud ("one two
- * three four"). Wrong code → the service is told FAILED and nothing opens.
- * After 5 wrong tries the passcode locks for 60 seconds.
+ * three four"). The result is reported back through
+ * SessionState.PasscodeResult (OK / FAILED) so the wake-word service
+ * knows whether to open the voice session. Wrong code → FAILED and
+ * nothing opens. After 5 wrong tries the passcode locks for 60 seconds.
  */
 class PasscodeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as HeyGobiApp
+        // Captured once, outside any coroutine: the listener below must
+        // never pass an Activity `this` as a Context from inside launch.
+        val appContext = applicationContext
         setContent {
             HeyGobiTheme {
                 var entered by remember { mutableStateOf("") }
@@ -127,9 +132,9 @@ class PasscodeActivity : ComponentActivity() {
                                 if (listening) return@IconButton
                                 listening = true
                                 scope.launch {
-                                    val heard = VoiceInputHelper(app).listenOnce(10_000)
+                                    val heard = listenOnceWithFallback(app, appContext, 10_000L)
                                     listening = false
-                                    val digits = heard?.let { VoiceInputHelper.parseDigits(it) } ?: ""
+                                    val digits = heard?.let { parseSpokenDigits(it) } ?: ""
                                     if (digits.length in 4..8) {
                                         verify(digits)
                                     } else if (digits.isNotEmpty()) {
@@ -183,4 +188,24 @@ private fun KeypadButton(label: String, onClick: () -> Unit) {
     ) {
         Text(label, fontSize = 22.sp)
     }
+}
+
+private val DIGIT_WORDS = mapOf(
+    "zero" to '0', "one" to '1', "two" to '2', "three" to '3', "four" to '4',
+    "five" to '5', "six" to '6', "seven" to '7', "eight" to '8', "nine" to '9',
+    "oh" to '0'
+)
+
+/** Extracts digits from spoken text ("one two three" or "1 2 3"). */
+private fun parseSpokenDigits(text: String): String {
+    val out = StringBuilder()
+    val lower = text.lowercase()
+    for (ch in lower) {
+        if (ch.isDigit()) out.append(ch)
+    }
+    if (out.isNotEmpty()) return out.toString()
+    for (word in lower.split(Regex("[^a-z]+"))) {
+        DIGIT_WORDS[word]?.let { out.append(it) }
+    }
+    return out.toString()
 }

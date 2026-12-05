@@ -25,13 +25,15 @@ object MelFeatures {
     private val frameLen = SAMPLE_RATE * FRAME_MS / 1000 // 400
     private val hopLen = SAMPLE_RATE * HOP_MS / 1000 // 160
     private const val FFT_SIZE = 512
+
     private val hamming = FloatArray(frameLen) { i ->
         (0.54f - 0.46f * cos(2.0 * PI * i / (frameLen - 1)).toFloat())
     }
     private val melFilters: Array<FloatArray> = buildMelFilters()
 
     private fun hzToMel(hz: Float): Float = 2595f * kotlin.math.log10(1f + hz / 700f)
-    private fun melToHz(mel: Float): Float = 700f * (Math.pow(10.0, (mel / 2595f).toDouble()).toFloat() - 1f)
+    private fun melToHz(mel: Float): Float =
+        700f * (Math.pow(10.0, (mel / 2595f).toDouble()).toFloat() - 1f)
 
     private fun buildMelFilters(): Array<FloatArray> {
         val nBins = FFT_SIZE / 2 + 1
@@ -106,8 +108,8 @@ object MelFeatures {
     /**
      * Computes log-mel features for 16 kHz PCM.
      * Returns an array of frames; each frame is [MEL_BINS] floats.
-     * Frames shorter than the full audio are produced; at least one frame
-     * is returned for audio shorter than a frame (zero-padded).
+     * At least one frame is returned for audio shorter than a frame
+     * (zero-padded).
      */
     fun computeLogMel(pcm: ShortArray): Array<FloatArray> {
         val nFrames = if (pcm.size <= frameLen) 1 else (pcm.size - frameLen) / hopLen + 1

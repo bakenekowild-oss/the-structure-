@@ -214,17 +214,15 @@ class SpeakerVerifier(
             for (i in centroid.indices) centroid[i] += emb[i]
         }
         val normalised = MelFeatures.l2Normalize(centroid)
-        val encoded = Base64.encodeToString(
-            normalised.fold(ByteArray(0)) { acc, f ->
-                val bits = java.lang.Float.floatToIntBits(f)
-                acc + byteArrayOf(
-                    (bits shr 24).toByte(), (bits shr 16).toByte(),
-                    (bits shr 8).toByte(), bits.toByte()
-                )
-            },
-            Base64.NO_WRAP
-        )
-        store.putString(SecureStore.KEY_VOICE_CENTROID, encoded)
+        val bytes = ByteArray(EMBEDDING_DIM * 4)
+        for (i in normalised.indices) {
+            val bits = java.lang.Float.floatToIntBits(normalised[i])
+            bytes[i * 4] = (bits shr 24).toByte()
+            bytes[i * 4 + 1] = (bits shr 16).toByte()
+            bytes[i * 4 + 2] = (bits shr 8).toByte()
+            bytes[i * 4 + 3] = bits.toByte()
+        }
+        store.putString(SecureStore.KEY_VOICE_CENTROID, Base64.encodeToString(bytes, Base64.NO_WRAP))
         store.putBoolean(SecureStore.KEY_VOICE_ENROLLED, true)
         return quality
     }

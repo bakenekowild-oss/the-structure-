@@ -12,18 +12,19 @@ import com.heygobi.app.security.PasscodeManager
 import com.heygobi.app.security.SecureStore
 import com.heygobi.app.voice.CommandEngine
 import com.heygobi.app.voice.SpeakerVerifier
-import com.heygobi.app.voice.VoiceIO
 
 /**
- * The Structure — application entry point.
+ * The Structure — application entry point (v2.0.0 rebuild).
  *
- * Singletons are created here once and shared by the UI, the wake-word
- * service and the accessibility service. The Groq client is created here
- * too; it only touches the network when the user chats with a key saved.
- * The brain (llama.cpp) is loaded lazily: with a Groq key saved it is not
- * loaded at all until a Groq request fails; without a key it loads on
- * first chat. It is never loaded at startup, so the app opens fast and
- * the big model only uses RAM while it is needed.
+ * Every shared singleton is created here exactly once and handed to the
+ * UI, the wake-word service and the accessibility service. Creation order
+ * follows the dependency order: storage first, then the clients that read
+ * keys from it, then the repository that wires them together.
+ *
+ * The on-device brain (llama.cpp) is never loaded at startup. With a Groq
+ * or Gemini key saved it stays unloaded until both cloud brains fail;
+ * without a key it loads on first chat. That keeps the app opening fast
+ * and keeps the 2.8 GB model out of RAM until it is actually needed.
  */
 class HeyGobiApp : Application() {
 
@@ -49,13 +50,13 @@ class HeyGobiApp : Application() {
         private set
 
     /**
-     * v1.4: the command engine for TYPED chat. Same engine as the voice
-     * path, but with a chat VoiceIO: confirmations speak aloud via TTS
-     * (like voice), while listen() always returns null — so a
-     * confirmation that needs his spoken "yes" safely declines instead
-     * of hanging. Created lazily on the first typed command.
+     * The command engine for TYPED chat. It is the same engine as the
+     * voice path, but its listenHook stays null: confirmations speak aloud
+     * via TTS (like voice), while a confirmation that needs a spoken "yes"
+     * safely declines instead of hanging. Created lazily on the first
+     * typed command.
      */
-    val chatCommandEngine: CommandEngine by lazy { CommandEngine(ChatVoiceIO(this), this) }
+    val chatCommandEngine: CommandEngine by lazy { CommandEngine(this, this) }
 
     override fun onCreate() {
         super.onCreate()
@@ -65,7 +66,13 @@ class HeyGobiApp : Application() {
         llamaBridge = LlamaBridge(this)
         groqClient = GroqClient(this, secureStore)
         geminiClient = GeminiClient(this, secureStore)
-        chatRepository = ChatRepository(database.chatDao(), llamaBridge, groqClient, geminiClient, secureStore) { chatCommandEngine }
+        chatRepository = ChatRepository(
+            database.chatDao(),
+            llamaBridge,
+            groqClient,
+            geminiClient,
+            secureStore
+        ) { chatCommandEngine }
         voskManager = VoskManager(this)
         speakerVerifier = SpeakerVerifier(this, secureStore)
         ttsEngine = TtsEngine(this)
@@ -73,18 +80,8 @@ class HeyGobiApp : Application() {
 
     override fun onTerminate() {
         super.onTerminate()
-        ttsEngine.shutdown()
-    }
-}
-
-/**
- * v1.4: VoiceIO for typed chat. Confirmations speak aloud via TTS, just
- * like the voice path; listen() always returns null, so any confirmation
- * that needs his spoken "yes" safely declines instead of hanging.
- */
-private class ChatVoiceIO(private val app: HeyGobiApp) : VoiceIO {
-    override suspend fun listen(timeoutMs: Long): String? = null
-    override fun speak(text: String) {
-        app.ttsEngine.speak(text)
+        if (::ttsEngine.isInitialized) {
+            ttsEngine.shutdown()
+        }
     }
 }

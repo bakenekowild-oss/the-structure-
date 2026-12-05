@@ -8,7 +8,7 @@ import androidx.security.crypto.MasterKey
 /**
  * On-device encrypted storage for everything sensitive:
  * app passcode hash, screen-lock credential, voiceprint centroid,
- * emergency contact, setup flags.
+ * emergency contact, setup flags, and the user's own cloud API keys.
  *
  * The data never leaves the phone. It is never logged and never put in
  * any message, file or network request. The encryption key lives in the
@@ -29,8 +29,8 @@ class SecureStore(context: Context) {
         const val KEY_EMERGENCY_NAME = "emergency_name"
         const val KEY_EMERGENCY_NUMBER = "emergency_number"
         const val KEY_BRAIN_MODEL_PATH = "brain_model_path"
-        const val KEY_GROQ_API_KEY = "groq_api_key" // user's own free Groq key (Jarvis mode, v1.2)
-        const val KEY_GEMINI_API_KEY = "gemini_api_key" // user's own free Gemini key (v1.5.0, merged from Termux Jarvis)
+        const val KEY_GROQ_API_KEY = "groq_api_key" // user's own free Groq key (Jarvis mode)
+        const val KEY_GEMINI_API_KEY = "gemini_api_key" // user's own free Gemini key
         const val KEY_VOSK_READY = "vosk_ready"
         const val KEY_SPEAKER_MODEL_READY = "speaker_model_ready"
         const val KEY_WAKE_MODE = "wake_mode" // "grammar" or "full"

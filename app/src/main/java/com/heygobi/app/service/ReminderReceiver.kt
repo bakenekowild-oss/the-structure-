@@ -9,14 +9,14 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.heygobi.app.R
 import com.heygobi.app.audio.TtsEngine
 import com.heygobi.app.ui.MainActivity
 
 /**
- * Fires a voice reminder set with "remind me ..." (v1.5.0, ported from
- * the Termux Jarvis, which used a timer inside its Python script).
+ * Fires a voice reminder set with "remind me ..." (v2.0.0 rebuild).
  *
  * The AlarmManager holds the reminder even if the app is killed, so this
  * receiver is the part that actually wakes up at the right time. It
@@ -71,20 +71,14 @@ class ReminderReceiver : BroadcastReceiver() {
         // --- Spoken reminder (best effort, never blocks the notification) ---
         val handler = Handler(Looper.getMainLooper())
         val tts = TtsEngine(appContext)
-        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val startedAt = SystemClock.elapsedRealtime()
         var spoken = false
         var finished = false
         fun finish() {
             if (finished) return
             finished = true
-            try {
-                tts.shutdown()
-            } catch (_: Exception) {
-            }
-            try {
-                pending.finish()
-            } catch (_: Exception) {
-            }
+            runCatching { tts.shutdown() }
+            runCatching { pending.finish() }
         }
         val poll = object : Runnable {
             override fun run() {
@@ -96,7 +90,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     handler.postDelayed({ finish() }, 8_000L)
                     return
                 }
-                if (android.os.SystemClock.elapsedRealtime() - startedAt < 4_000L) {
+                if (SystemClock.elapsedRealtime() - startedAt < 4_000L) {
                     handler.postDelayed(this, 500L)
                 } else {
                     // TTS not ready in time: the notification already fired.

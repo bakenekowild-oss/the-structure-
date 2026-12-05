@@ -16,76 +16,80 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
 /**
- * Spoken replies, using the phone's built-in text-to-speech (fully offline
- * for installed voices — no network, no API, no cost).
+ * Spoken replies, using the phone's built-in text-to-speech engine
+ * (fully offline for installed voices — no network, no API, no cost).
  *
- * Honest note: this is the system TTS voice, not the user's cloned voice.
- * The brain's words are Telugu Roman (Tanglish); the system reads them with
- * the best matching installed voice (Telugu if present, else Indian
- * English). A cloned-voice TTS is out of scope.
+ * Honest note: this is the system TTS voice, not a clone of the user's
+ * voice. The brain's words are Telugu Roman (Tanglish); the system
+ * reads them with the best matching installed voice (Telugu if present,
+ * else Indian English). A cloned-voice TTS is out of scope.
  *
- * Echo safety — the reason this engine tracks speech properly:
- * the app must NEVER listen while it is speaking, or its own voice ends
- * the session (the old "Cheppandi" echo bug: the mic heard the app's own
- * prompt and took it for the user's command). The old fix was a time
- * guess — "ignore the first 2 seconds of listening" — which breaks when
- * the user speaks fast, and fails when TTS runs long. This engine does
- * it by state instead: every utterance is tracked, [speaking] is true
- * from the moment speech starts until the system reports it done, and
- * [awaitQuiet] lets the voice service wait for real silence (plus a
- * short settle for the speaker tail / room echo) before opening the mic.
+ * Echo safety — the reason this engine tracks speech by state:
+ * the app must NEVER listen while it is speaking, or its own voice
+ * ends the session (the old "Cheppandi" echo bug: the mic heard the
+ * app's own prompt and took it for the user's command). A time guess
+ * ("ignore the first 2 seconds") breaks when the user speaks fast and
+ * fails when TTS runs long. So every utterance is tracked here:
+ * [speaking] is true from the moment speech starts until the system
+ * reports it done, and [awaitQuiet] lets the voice service wait for
+ * real silence — plus a short settle for the speaker tail and room
+ * echo — before opening the mic.
  */
 class TtsEngine(context: Context) {
 
     private var tts: TextToSpeech? = null
+
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
 
-    private val pending = ConcurrentHashMap<String, CancellableContinuation<Boolean>>()
+    private val waiting = ConcurrentHashMap<String, CancellableContinuation<Boolean>>()
 
     @Volatile
     private var lastDoneAtMs: Long = 0L
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val engine = this.tts ?: return@TextToSpeech
-                // Prefer Telugu; fall back to Indian English, then default.
-                val te = engine.setLanguage(Locale("te", "IN"))
-                if (te == TextToSpeech.LANG_MISSING_DATA || te == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    val enIn = engine.setLanguage(Locale("en", "IN"))
-                    if (enIn == TextToSpeech.LANG_MISSING_DATA || enIn == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        engine.language = Locale.getDefault()
-                    }
+            if (status != TextToSpeech.SUCCESS) return@TextToSpeech
+            val engine = tts ?: return@TextToSpeech
+            val telugu = engine.setLanguage(Locale("te", "IN"))
+            if (telugu == TextToSpeech.LANG_MISSING_DATA ||
+                telugu == TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                val indianEnglish = engine.setLanguage(Locale("en", "IN"))
+                if (indianEnglish == TextToSpeech.LANG_MISSING_DATA ||
+                    indianEnglish == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    engine.language = Locale.getDefault()
                 }
-                engine.setSpeechRate(1.0f)
-                engine.setPitch(1.05f)
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        _speaking.value = true
-                    }
-
-                    override fun onDone(utteranceId: String?) = finishUtterance(utteranceId)
-                    override fun onStop(utteranceId: String?, interrupted: Boolean) = finishUtterance(utteranceId)
-
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) = finishUtterance(utteranceId)
-                })
-                _ready.value = true
             }
+            engine.setSpeechRate(1.0f)
+            engine.setPitch(1.05f)
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    _speaking.value = true
+                }
+
+                override fun onDone(utteranceId: String?) = completeUtterance(utteranceId)
+                override fun onStop(utteranceId: String?, interrupted: Boolean) =
+                    completeUtterance(utteranceId)
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) = completeUtterance(utteranceId)
+            })
+            _ready.value = true
         }
     }
 
-    private fun finishUtterance(utteranceId: String?) {
+    private fun completeUtterance(utteranceId: String?) {
         if (utteranceId != null) {
-            pending.remove(utteranceId)?.let { cont ->
+            waiting.remove(utteranceId)?.let { cont ->
                 if (cont.isActive) cont.resume(true)
             }
         }
-        if (pending.isEmpty()) {
+        if (waiting.isEmpty()) {
             _speaking.value = false
             lastDoneAtMs = System.currentTimeMillis()
         }
@@ -97,10 +101,10 @@ class TtsEngine(context: Context) {
         if (clean.isEmpty()) return
         val engine = tts ?: return
         _speaking.value = true
-        try {
+        runCatching {
             engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
-        } catch (_: Exception) {
-            if (pending.isEmpty()) _speaking.value = false
+        }.onFailure {
+            if (waiting.isEmpty()) _speaking.value = false
         }
     }
 
@@ -110,10 +114,10 @@ class TtsEngine(context: Context) {
         if (clean.isEmpty()) return
         val engine = tts ?: return
         _speaking.value = true
-        try {
+        runCatching {
             engine.speak(clean, TextToSpeech.QUEUE_ADD, null, UUID.randomUUID().toString())
-        } catch (_: Exception) {
-            if (pending.isEmpty()) _speaking.value = false
+        }.onFailure {
+            if (waiting.isEmpty()) _speaking.value = false
         }
     }
 
@@ -130,21 +134,21 @@ class TtsEngine(context: Context) {
         _speaking.value = true
         val done = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
-                pending[utteranceId] = cont
-                try {
+                waiting[utteranceId] = cont
+                runCatching {
                     val rc = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
                     if (rc != TextToSpeech.SUCCESS) {
-                        pending.remove(utteranceId)
+                        waiting.remove(utteranceId)
                         if (cont.isActive) cont.resume(false)
                     }
-                } catch (_: Exception) {
-                    pending.remove(utteranceId)
+                }.onFailure {
+                    waiting.remove(utteranceId)
                     if (cont.isActive) cont.resume(false)
                 }
-                cont.invokeOnCancellation { pending.remove(utteranceId) }
+                cont.invokeOnCancellation { waiting.remove(utteranceId) }
             }
         } ?: false
-        if (pending.isEmpty()) {
+        if (waiting.isEmpty()) {
             _speaking.value = false
             lastDoneAtMs = System.currentTimeMillis()
         }
@@ -167,22 +171,16 @@ class TtsEngine(context: Context) {
     }
 
     fun stop() {
-        try {
-            tts?.stop()
-        } catch (_: Exception) {
-        }
-        pending.values.forEach { if (it.isActive) it.resume(false) }
-        pending.clear()
+        runCatching { tts?.stop() }
+        waiting.values.forEach { if (it.isActive) it.resume(false) }
+        waiting.clear()
         _speaking.value = false
         lastDoneAtMs = System.currentTimeMillis()
     }
 
     fun shutdown() {
         stop()
-        try {
-            tts?.shutdown()
-        } catch (_: Exception) {
-        }
+        runCatching { tts?.shutdown() }
         tts = null
         _ready.value = false
     }

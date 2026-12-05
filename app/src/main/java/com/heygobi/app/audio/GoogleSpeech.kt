@@ -12,47 +12,43 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 /**
- * Google's one-shot speech recognizer, Indian English ("en-IN").
+ * One-shot speech recognition through Google's on-device / cloud
+ * recognizer, in Indian English ("en-IN").
  *
- * The single shared implementation. The voice service and the chat mic
- * used to carry two copies of this same code, which drifted apart —
- * now both call this one object.
- *
- * Google is always tried first: it hears the user's accent far better
- * than the tiny on-device Vosk model (Vosk once heard "hi ra yela unav"
- * as "tied around on"). Vosk stays as the offline fallback.
+ * This is the single shared implementation: the wake-word service and
+ * the chat mic both call it, so the two paths can never drift apart
+ * again. Google is always tried first because it understands the
+ * user's accent far better than the small offline Vosk model; Vosk
+ * remains the offline fallback in the callers.
  *
  * Returns the best match, or null when the recognizer is unavailable,
- * offline, or heard nothing. Never throws except on cancellation.
- * The caller enforces the timeout (withTimeoutOrNull) — this function
- * only ends when Google answers or errors.
- *
- * SpeechRecognizer needs a thread with a Looper, so this always runs
- * on the main thread.
+ * offline, or heard nothing. The caller owns the timeout — this
+ * function only returns when Google answers, errors, or is cancelled.
+ * SpeechRecognizer needs a thread with a Looper, so the whole call
+ * runs on the main thread.
  */
 object GoogleSpeech {
 
     suspend fun listenOnce(context: Context): String? = withContext(Dispatchers.Main) {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) return@withContext null
         suspendCancellableCoroutine { cont ->
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-            var finished = false
-            fun finish(value: String?) {
-                if (finished) return
-                finished = true
-                try {
-                    recognizer.destroy()
-                } catch (_: Exception) {
-                }
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+            var settled = false
+
+            fun settle(value: String?) {
+                if (settled) return
+                settled = true
+                runCatching { recognizer.destroy() }
                 if (cont.isActive) cont.resume(value)
             }
+
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    finish(matches?.firstOrNull()?.trim()?.ifEmpty { null })
+                    settle(matches?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() })
                 }
 
-                override fun onError(error: Int) = finish(null)
+                override fun onError(error: Int) = settle(null)
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
@@ -61,18 +57,19 @@ object GoogleSpeech {
                 override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
+
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             }
-            try {
-                recognizer.startListening(intent)
-            } catch (_: Exception) {
-                finish(null)
-            }
-            cont.invokeOnCancellation { finish(null) }
+            runCatching { recognizer.startListening(intent) }
+                .onFailure { settle(null) }
+            cont.invokeOnCancellation { settle(null) }
         }
     }
 }

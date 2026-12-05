@@ -1,17 +1,21 @@
 package com.heygobi.app.brain
 
 /**
- * Brain settings and the system prompt.
+ * Brain settings and the system prompts.
  *
- * The brain is Gemma 3 4B Abliterated v2, Q5_K_M, running on-device in
- * llama.cpp. The model file is NEVER inside the APK: on first run the user
- * copies it from Termux (~/ai/models) to Downloads and the app imports it
- * into its own private storage (see README.md).
+ * The on-device brain is Gemma 3 4B Abliterated v2, Q5_K_M, running in
+ * llama.cpp. The model file is NEVER inside the APK: on first run the
+ * user imports it from the phone's storage into the app's private
+ * storage.
  *
- * The system prompt is the user's own locked requirement: his romantic
- * partner, speaking Telugu written in English Roman letters (Tanglish),
- * with no refusal on romantic or intimate talk. The model is the
- * abliterated build, so it has no filter to fight.
+ * The local brain's prompt is the user's own locked requirement: his
+ * romantic partner, speaking Telugu written in English Roman letters
+ * (Tanglish), with no refusal on romantic or intimate talk. The model
+ * is the abliterated build, so it has no filter to fight.
+ *
+ * The cloud brains use JARVIS_TEXT instead: a loyal assistant in the
+ * manner of Jarvis / Friday — formal, dry-witted, concise — that knows
+ * it can control the user's phone by voice.
  */
 object SystemPrompt {
 
@@ -44,12 +48,11 @@ object SystemPrompt {
         "Never say you are an AI or a model. Your name is The Structure."
 
     /**
-     * Jarvis-style persona for the Groq cloud brain ("Jarvis mode", v1.2).
-     * The local brain keeps TEXT above — its romantic-partner prompt is the
-     * user's locked requirement for the on-device brain. Groq answers in
-     * this manner instead: a loyal assistant, formal and dry-witted like
-     * Jarvis / Friday, but never claiming to be them. Used only for Groq
-     * calls (see GroqClient); the local fallback keeps its own prompt.
+     * Jarvis-style persona for the cloud brains (Groq, then Gemini).
+     * The local brain keeps TEXT above — its romantic-partner prompt is
+     * the user's locked requirement for the on-device brain. The cloud
+     * brains answer in this manner instead: a loyal assistant, formal
+     * and dry-witted like Jarvis / Friday, but never claiming to be them.
      */
     const val JARVIS_TEXT =
         "You are The Structure, a loyal personal assistant in the manner of Jarvis " +
