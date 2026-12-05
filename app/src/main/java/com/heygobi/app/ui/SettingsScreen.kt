@@ -548,14 +548,14 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                         "The Structure v2.0.0 — JARVIS OS on-device, with two optional cloud brains " +
                         "(Groq first, then Gemini — Jarvis mode). No accounts, no subscriptions, never expires. " +
                         "Brain: Gemma 3 4B Abliterated v2 (Q5_K_M) on-device.\n\n" +
-                        "• JARVIS OS: skills as SKILL.md files on the phone, a markdown "
-                        "memory vault (raw/, wiki/, outputs/ + CLAUDE.md map — no database, nothing "
-                        "uploaded), and a JARVIS dashboard tab with skills as buttons, today's plan, "
-                        "a voice button and live vault data. Say \"run inbox brief\" for a summary of "
-                        "the notifications kept in memory, or \"run plan tomorrow\" for tomorrow's plan "
-                        "from vault notes and saved routines — no calendar is connected, so the plan "
-                        "never pretends to know calendar events. \"Stop\" / \"Aapu\" cancels the running "
-                        "skill, stops speech and stops the on-device brain; a cloud answer already in "
+                        "• JARVIS OS: skills as SKILL.md files on the phone, a markdown " +
+                        "memory vault (raw/, wiki/, outputs/ + CLAUDE.md map — no database, nothing " +
+                        "uploaded), and a JARVIS dashboard tab with skills as buttons, today's plan, " +
+                        "a voice button and live vault data. Say \"run inbox brief\" for a summary of " +
+                        "the notifications kept in memory, or \"run plan tomorrow\" for tomorrow's plan " +
+                        "from vault notes and saved routines — no calendar is connected, so the plan " +
+                        "never pretends to know calendar events. \"Stop\" / \"Aapu\" cancels the running " +
+                        "skill, stops speech and stops the on-device brain; a cloud answer already in " +
                         "flight is discarded, not interrupted.\n\n" +
                         "• Full phone control by voice: media play/pause/next/previous/stop, " +
                         "\"play <song>\" (YouTube search — tap the video to play it), open any website " +
