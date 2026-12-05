@@ -1,7 +1,7 @@
 package com.heygobi.app.control
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityService.ScreenCapture
+import android.accessibilityservice.AccessibilityService.ScreenshotResult
 import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.accessibilityservice.GestureDescription
 import android.content.ContentValues
@@ -34,12 +34,15 @@ import java.util.Locale
  * engine asks for it (screen summary, finding a button to tap), and
  * nothing is ever uploaded anywhere. All work is on-device.
  *
- * NOTE: ScreenCapture and TakeScreenshotCallback are nested classes
+ * NOTE: ScreenshotResult and TakeScreenshotCallback are nested classes
  * of AccessibilityService and MUST be imported explicitly (see imports
- * above). On compileSdk 35 (API 30-35) the callback delivers a
- * ScreenCapture with getHardwareBitmap() — NOT a ScreenshotResult
- * with a bitmap property (that is API 36+). Without those two imports
- * the build fails with unresolved references in takeScreenshotToGallery.
+ * above). On compileSdk 35 the callback delivers a ScreenshotResult
+ * (API 30+) with getHardwareBuffer() — there is NO ScreenCapture class
+ * with getHardwareBitmap() in the Android SDK; using it fails the build
+ * with unresolved references (that was the 2026-12-05 build failure).
+ * Build the bitmap with Bitmap.wrapHardwareBuffer(buffer, colorSpace),
+ * then copy it to a software bitmap before compressing, and close the
+ * HardwareBuffer when done.
  */
 class GobiAccessibilityService : AccessibilityService() {
 
@@ -141,13 +144,22 @@ class GobiAccessibilityService : AccessibilityService() {
                 Display.DEFAULT_DISPLAY,
                 mainExecutor,
                 object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenCapture) {
+                    override fun onSuccess(result: ScreenshotResult) {
                         try {
-                            val hwBitmap = screenshot.hardwareBitmap
+                            val hardwareBuffer = result.hardwareBuffer
+                            val hwBitmap = Bitmap.wrapHardwareBuffer(
+                                hardwareBuffer,
+                                result.colorSpace
+                            )
+                            if (hwBitmap == null) {
+                                hardwareBuffer.close()
+                                onDone(false, null)
+                                return
+                            }
                             // Hardware bitmaps cannot be compressed — copy to software first.
                             val bitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
                             hwBitmap.recycle()
-                            screenshot.close()
+                            hardwareBuffer.close()
                             if (bitmap == null) {
                                 onDone(false, null)
                                 return
