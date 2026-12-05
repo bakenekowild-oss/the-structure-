@@ -53,11 +53,12 @@ class VoskManager(private val context: Context) {
         /**
          * Grammar-mode wake phrases. [unk] is required or the search stalls.
          * "hey gobi" is the wake phrase as spoken; "hey goby" covers Vosk
-         * hearing "gobi" as "goby". "the structure" / "da structure" /
+         * hearing "gobi" as "goby". "a gobi" / "he gobi" cover "hey"
+         * reduced to "a" / "he" in fast speech. "the structure" / "da structure" /
          * "structure" are kept as aliases (the app's name), with the same
          * weak-"the" coverage as before.
          */
-        const val WAKE_GRAMMAR = "[\"hey gobi\", \"hey goby\", \"the structure\", \"da structure\", \"structure\", \"[unk]\"]"
+        const val WAKE_GRAMMAR = "[\"hey gobi\", \"hey goby\", \"a gobi\", \"he gobi\", \"the structure\", \"da structure\", \"structure\", \"[unk]\"]"
 
         /** The wake phrase as the user says it. */
         const val WAKE_PHRASE = "hey gobi"

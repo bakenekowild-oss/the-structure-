@@ -509,6 +509,12 @@ class WakeWordService : Service(), VoiceIO {
         SessionState.setCommandListening(false)
         SessionState.setLiveHeard(null)
         setWakeGrammar()
+        // The mic must be live again or the next wake word is never
+        // heard (patch 6): if capture died during the session,
+        // restart it now.
+        if (!capture.isRecording) {
+            serviceScope.launch { restartCapture() }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -576,10 +582,31 @@ class WakeWordService : Service(), VoiceIO {
         } finally {
             googleActive = false
             if (phase != Phase.STOPPED) {
-                runCatching { capture.start { chunk, length -> onAudioChunk(chunk, length) } }
-                    .onFailure { Log.e(TAG, "Could not restart mic capture after Google listen") }
+                restartCapture()
             }
         }
+    }
+
+    /**
+     * Restarts mic capture after Google owned the mic. The OS frees
+     * the mic asynchronously after Google's recognizer ends, so the
+     * first start() right after it can fail — retry a few times with
+     * a short gap. A failed restart leaves the service deaf while
+     * the notification still says "listening", so never fail silent.
+     * (Patch 6, 2026-12-06: the user's video showed the first wake
+     * work, then no second wake — this restart is the prime suspect.)
+     */
+    private suspend fun restartCapture() {
+        repeat(3) { attempt ->
+            if (capture.isRecording) return
+            val ok = runCatching {
+                capture.start { chunk, length -> onAudioChunk(chunk, length) }
+            }.getOrDefault(false)
+            if (ok) return
+            Log.w(TAG, "Mic capture restart attempt ${attempt + 1} failed; retrying")
+            delay(400)
+        }
+        Log.e(TAG, "Mic capture could not be restarted after Google listen — wake listening is DEAF until the service restarts")
     }
 
     override fun speak(text: String) {
