@@ -1,7 +1,7 @@
 package com.heygobi.app.control
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityService.ScreenshotResult
+import android.accessibilityservice.AccessibilityService.ScreenCapture
 import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.accessibilityservice.GestureDescription
 import android.content.ContentValues
@@ -34,10 +34,12 @@ import java.util.Locale
  * engine asks for it (screen summary, finding a button to tap), and
  * nothing is ever uploaded anywhere. All work is on-device.
  *
- * NOTE: ScreenshotResult and TakeScreenshotCallback are nested classes
+ * NOTE: ScreenCapture and TakeScreenshotCallback are nested classes
  * of AccessibilityService and MUST be imported explicitly (see imports
- * above). Without those two imports the build fails with unresolved
- * references in takeScreenshotToGallery.
+ * above). On compileSdk 35 (API 30-35) the callback delivers a
+ * ScreenCapture with getHardwareBitmap() — NOT a ScreenshotResult
+ * with a bitmap property (that is API 36+). Without those two imports
+ * the build fails with unresolved references in takeScreenshotToGallery.
  */
 class GobiAccessibilityService : AccessibilityService() {
 
@@ -138,42 +140,53 @@ class GobiAccessibilityService : AccessibilityService() {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 mainExecutor,
-                TakeScreenshotCallback { result ->
-                    try {
-                        if (result.status != ScreenshotResult.STATUS_SUCCESS ||
-                            result.bitmap == null
-                        ) {
-                            onDone(false, null)
-                            return@TakeScreenshotCallback
-                        }
-                        val fileName = "screenshot-" +
-                            SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) +
-                            ".png"
-                        val values = ContentValues().apply {
-                            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                            put(
-                                MediaStore.Images.Media.RELATIVE_PATH,
-                                Environment.DIRECTORY_PICTURES + "/The Structure"
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenCapture) {
+                        try {
+                            val hwBitmap = screenshot.hardwareBitmap
+                            // Hardware bitmaps cannot be compressed — copy to software first.
+                            val bitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            hwBitmap.recycle()
+                            screenshot.close()
+                            if (bitmap == null) {
+                                onDone(false, null)
+                                return
+                            }
+                            val fileName = "screenshot-" +
+                                SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) +
+                                ".png"
+                            val values = ContentValues().apply {
+                                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                                put(
+                                    MediaStore.Images.Media.RELATIVE_PATH,
+                                    Environment.DIRECTORY_PICTURES + "/The Structure"
+                                )
+                                put(MediaStore.Images.Media.IS_PENDING, 1)
+                            }
+                            val uri = contentResolver.insert(
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                values
                             )
-                            put(MediaStore.Images.Media.IS_PENDING, 1)
-                        }
-                        val uri = contentResolver.insert(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            values
-                        )
-                        if (uri == null) {
+                            if (uri == null) {
+                                bitmap.recycle()
+                                onDone(false, null)
+                                return
+                            }
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            }
+                            bitmap.recycle()
+                            values.clear()
+                            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                            contentResolver.update(uri, values, null, null)
+                            onDone(true, fileName)
+                        } catch (_: Exception) {
                             onDone(false, null)
-                            return@TakeScreenshotCallback
                         }
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            result.bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                        }
-                        values.clear()
-                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                        contentResolver.update(uri, values, null, null)
-                        onDone(true, fileName)
-                    } catch (_: Exception) {
+                    }
+
+                    override fun onFailure(errorCode: Int) {
                         onDone(false, null)
                     }
                 }

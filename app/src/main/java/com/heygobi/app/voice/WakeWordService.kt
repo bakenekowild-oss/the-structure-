@@ -192,11 +192,14 @@ class WakeWordService : Service(), VoiceIO {
         // recogniser; typed chat leaves the hook null and declines safely.
         commandEngine.listenHook = { timeoutMs -> listen(timeoutMs) }
         createNotificationChannel()
-        startForeground(
-            NOTIFICATION_ID,
-            buildNotification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        else
+            startForeground(NOTIFICATION_ID, buildNotification())
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HeyGobi:Listen").apply {
             acquire()
