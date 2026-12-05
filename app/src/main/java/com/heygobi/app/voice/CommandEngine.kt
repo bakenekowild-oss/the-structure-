@@ -6,9 +6,13 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
 import android.provider.ContactsContract
@@ -117,6 +121,8 @@ class CommandEngine(
             action == "notifications:read" -> "Done — notifications chadivanu."
             action.startsWith("notification_reply:") -> "Done — reply pampesanu."
             action.startsWith("media:") -> "Done — music control chesa."
+            action.startsWith("torch:") -> if (action == "torch:on") "Done — torch on chesanu." else "Done — torch off chesanu."
+            action.startsWith("battery:") -> "Done — battery ${action.removePrefix("battery:")} percent undhi."
             action.startsWith("youtube:") -> "Done — YouTube lo search chesa."
             action.startsWith("website:") -> "Done — website open chesa."
             action.startsWith("panel:") -> "Done — settings open chesa."
@@ -264,6 +270,8 @@ class CommandEngine(
     // ------------------------------------------------------------------
 
     private suspend fun dispatch(n: String, raw: String, allowBrain: Boolean = true): String {
+        // Fillers stripped once here so "torch on cheyyi" matches "torch on".
+        val s = stripFillers(n)
         return when {
             n == "help" || (n.contains("help") && n.length < 12) -> emergency()
             n.startsWith("idi enti") || n.startsWith("what is this") ||
@@ -314,6 +322,17 @@ class CommandEngine(
             n == "volume down" -> volume(false)
             n == "mute" || n == "silent" || n == "silent mode" -> silentMode()
             n == "brightness up" || n == "brightness down" -> brightness(n.endsWith("up"))
+            // Torch + battery — the two device commands that were missing:
+            // "torch on" used to fall through to the brain, which only
+            // answered in words and never touched the flashlight.
+            s == "torch" || s == "torch on" || s == "torch veyyi" ||
+                s == "flashlight" || s == "flashlight on" ||
+                s == "light on" || s == "velugu" -> torch(true)
+            s == "torch off" || s == "flashlight off" || s == "light off" -> torch(false)
+            s == "battery" || s == "charge enti" || s.startsWith("battery ") -> batteryStatus()
+            // Bare "youtube" (no "open"/"play") also never reached the
+            // app matcher — it fell to the brain too. Open the app.
+            s == "youtube" || s == "you tube" || s == "u tube" || s == "utube" -> openYouTube()
             n.startsWith("wifi") -> wifiPanel()
             n.startsWith("time") || n == "time enti" -> speakTime()
             n.startsWith("date") || n == "date enti" -> speakDate()
@@ -847,6 +866,61 @@ class CommandEngine(
         val next = (current + if (up) 40 else -40).coerceIn(10, 255)
         Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS, next)
         return "brightness"
+    }
+
+    /**
+     * Torch (flashlight) on/off via CameraManager. Needs the CAMERA
+     * permission (declared in the manifest, asked in Setup step 1);
+     * without it the call throws, so the failure is spoken honestly
+     * instead of crashing.
+     */
+    private fun torch(on: Boolean): String {
+        return try {
+            val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = manager.cameraIdList.firstOrNull { id ->
+                manager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: run {
+                speak("Torch unna camera dorakaledhu")
+                return "fail:no_flash"
+            }
+            manager.setTorchMode(cameraId, on)
+            if (on) speak("Torch on chesanu") else speak("Torch off chesanu")
+            "torch:${if (on) "on" else "off"}"
+        } catch (e: SecurityException) {
+            speak("Torch kosam camera permission kavali — Settings lo The Structure ki camera permission ivvandi.")
+            "fail:torch_permission"
+        } catch (_: Exception) {
+            speak("Torch pani cheyyaledhu")
+            "fail:torch"
+        }
+    }
+
+    /** Battery percentage, no permission needed (sticky system broadcast). */
+    private fun batteryStatus(): String {
+        val intent = appContext.registerReceiver(
+            null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        )
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        if (level < 0 || scale <= 0) {
+            speak("Battery theliyaledhu")
+            return "fail:battery"
+        }
+        val pct = level * 100 / scale
+        speak("Battery $pct percent undhi")
+        return "battery:$pct"
+    }
+
+    /** Bare "youtube" — open the YouTube app (the "open <app>" matcher needs "open"). */
+    private fun openYouTube(): String {
+        val found = launcher.findApp("youtube")
+        if (found != null && launcher.launch(found)) {
+            speak("YouTube open chesthunna")
+            return "open:${found.packageName}"
+        }
+        speak("YouTube open avvaledhu")
+        return "fail:youtube"
     }
 
     private fun wifiPanel(): String {

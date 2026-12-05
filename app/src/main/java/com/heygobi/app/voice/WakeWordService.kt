@@ -42,28 +42,26 @@ import org.vosk.Model
 import org.vosk.Recognizer
 
 /**
- * Always-on "The Structure" listening — voice pipeline, rebuilt clean.
+ * Always-on listening — wake word is "Hey Gobi". Voice pipeline, rebuilt clean.
  *
  * One session, one job, one explicit phase at a time:
  *
- *   IDLE -> VERIFYING -> PASSCODE -> LISTENING -> EXECUTING -> IDLE
+ *   IDLE -> VERIFYING (pass-through now — voiceprint gate off) -> PASSCODE -> LISTENING -> EXECUTING -> IDLE
  *
- *   1. Vosk listens for "The Structure" (tiny offline model, low CPU).
- *      "the" is a weak word Vosk often drops or reduces to "da"/"de",
- *      so the grammar also accepts "da structure" and the bare word
- *      "structure". Full listening is the recommended mode: the
- *      recognizer hears everything and the app looks for the phrase in
- *      the partial results. "structure" is a common word, so false wakes
- *      are more likely than with a made-up word — the voiceprint and
- *      passcode gates still protect the phone.
- *   2. On wake: the exact wake utterance is taken from the audio ring
- *      buffer and checked against the enrolled voiceprint (ECAPA-TDNN).
- *      A stranger saying the same words is silently ignored — nothing
- *      is spoken, nothing opens. A near-miss (close to his voice, below
- *      the threshold) falls back to the passcode instead of dying
- *      silently — a short wake utterance scores lower than the long
- *      enrolment samples.
- *   3. On voice match: the passcode screen appears over the lock screen.
+ *   1. Vosk listens for "Hey Gobi" (tiny offline model, low CPU).
+ *      It is a made-up phrase, so false wakes are rare. "The Structure"
+ *      (the app's name) still wakes it as an alias, with the usual
+ *      variants ("da structure", the bare word "structure"). Full
+ *      listening is the recommended mode: the recognizer hears
+ *      everything and the app looks for the phrase in the partial
+ *      results. The voiceprint and passcode gates still protect the
+ *      phone — a false wake alone does nothing.
+ *   2. On wake: no voice check — the voiceprint gate is OFF
+ *      (2026-12-06, user's choice). Saying "Hey Gobi" is enough;
+ *      anyone's voice wakes it. The passcode below still protects
+ *      phone access: a stranger gets the passcode screen, not
+ *      the phone.
+ *   3. The passcode screen appears over the lock screen.
  *   4. On passcode OK: the screen lock is opened with the stored lock
  *      credential (accessibility service), and one voice command is
  *      listened for and executed on the fast local path — never waiting
@@ -265,7 +263,7 @@ class WakeWordService : Service(), VoiceIO {
      * (full-listening mode): the recognizer hears everything and the app
      * looks for the phrase in the results. Full listening is the default:
      * "the" is a weak word that Vosk often drops or mumbles, so it is
-     * the reliable mode for "The Structure".
+     * the reliable mode for "Hey Gobi" (and its "The Structure" alias).
      */
     private fun wakeGrammar(): String? {
         val mode = app.secureStore.getString(SecureStore.KEY_WAKE_MODE, "full")
@@ -356,57 +354,20 @@ class WakeWordService : Service(), VoiceIO {
     }
 
     /**
-     * Wake -> verify -> passcode -> command. One job, straight down:
-     * every exit returns, and the finally block in the caller closes
-     * the session. A near-miss voice (close to his, below the
-     * threshold) falls back to the passcode, so a finicky voiceprint
-     * can never lock him out of his own phone. The score is written
-     * into the command log so Settings shows WHY a wake was rejected
-     * (e.g. "voice_rejected (0.58/0.55)").
+     * Wake -> passcode -> command. One job, straight down: every exit
+     * returns, and the finally block in the caller closes the session.
+     *
+     * Wake-word-only (2026-12-06, user's choice): the voiceprint gate
+     * is OFF — no enrolment needed, no voice match, no silent
+     * rejection. Saying "Hey Gobi" is enough. The passcode gate is
+     * unchanged: it still protects phone access after waking.
      */
     private suspend fun runWakeSession() {
-        val verifier = app.speakerVerifier
-        if (!verifier.isEnrolled()) {
-            app.ttsEngine.speakAndWait("Voice enrolment cheyyaledhu. App lo setup complete cheyyandi.")
-            return
-        }
-        // The wake utterance itself is the verification sample.
-        val pcm = withContext(Dispatchers.Default) { capture.recentAudio(SpeakerVerifier.VERIFY_SECONDS) }
-        val score = withContext(Dispatchers.Default) { verifier.verify(pcm) }
-        if (score < 0) {
-            // Verification itself failed (model/audio error): the voice
-            // gate cannot judge, so the passcode decides.
-            Log.w(TAG, "Voice verification unavailable (score=$score)")
-            if (!app.passcodeManager.hasPasscode()) {
-                enterCommandSession()
-            } else if (offerPasscodeFallback("Voice check avvaledhu — passcode cheppandi")) {
-                enterCommandSession()
-            }
-            return
-        }
-        if (!verifier.isMatch(score)) {
-            val scoreText = "%.2f".format(score) + "/" + "%.2f".format(verifier.threshold())
-            Log.w(TAG, "Voice rejected (score=$score)")
-            app.database.commandLogDao().insert(
-                CommandLogEntity(
-                    command = "wake",
-                    action = "voice_rejected ($scoreText)",
-                    timestamp = System.currentTimeMillis(),
-                    success = false
-                )
-            )
-            if (score >= FALLBACK_MIN_SCORE &&
-                offerPasscodeFallback("Voice sarigga match kaledhu — passcode cheppandi")
-            ) {
-                enterCommandSession()
-            }
-            // Far from his voice: stranger or noise. Say nothing,
-            // open nothing.
-            return
-        }
-        Log.i(TAG, "Voice verified (score=$score)")
-        // No passcode set: the gate can neither pass nor fail, so skip
-        // it cleanly instead of showing a gate that can never open.
+        // Wake-word-only: the voiceprint gate is OFF. No enrolment
+        // check, no voice match, no silent rejection.
+        Log.i(TAG, "Wake word heard — voiceprint gate off, going to command session")
+        // No passcode set: skip the gate cleanly instead of showing a
+        // gate that can never open.
         if (!app.passcodeManager.hasPasscode()) {
             enterCommandSession()
             return
@@ -658,7 +619,7 @@ class WakeWordService : Service(), VoiceIO {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle("The Structure is listening")
-            .setContentText("Say \"The Structure\" from anywhere — even the lock screen")
+            .setContentText("Say \"Hey Gobi\" from anywhere — even the lock screen")
             .setContentIntent(openIntent)
             .addAction(R.drawable.ic_mic, "Open", openIntent)
             .addAction(R.drawable.ic_mic, "Stop listening", stopIntent)

@@ -151,7 +151,7 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Listening", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        if (listeningOn) "Listening is ON — say \"The Structure\" anywhere."
+                        if (listeningOn) "Listening is ON — say \"Hey Gobi\" anywhere."
                         else "Listening is OFF — the phone will not wake on voice.",
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -221,14 +221,16 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                     Text("Jarvis mode (Groq API key)", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "Free key from console.groq.com — stays on your phone, sent only to api.groq.com. " +
-                        "Leave empty to use the on-device brain only. Groq is a cloud AI provider; " +
-                        "it is not Grok.",
+                        "A key baked into this build (if any) works by default; saving one here overrides it. " +
+                        "Leave empty with no built-in key to use the on-device brain only. " +
+                        "Groq is a cloud AI provider; it is not Grok.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
                         if (groqOn) {
                             "On — chat uses Groq first (answers in seconds) and falls back " +
-                            "to the on-device brain when offline."
+                            "to the on-device brain when offline." +
+                            if (app.groqClient.savedKey() == null) " Built-in key is active." else ""
                         } else {
                             "Off — chat uses the on-device brain only (slow, a few seconds per reply)."
                         },
@@ -256,7 +258,7 @@ fun SettingsScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
                             }
                         }) { Text("Save key") }
                         OutlinedButton(onClick = {
-                            val keyToTest = groqKey.ifBlank { app.groqClient.savedKey() ?: "" }
+                            val keyToTest = groqKey.ifBlank { app.groqClient.effectiveKey() ?: "" }
                             groqMessage = "Testing…"
                             scope.launch {
                                 groqMessage = when (app.groqClient.test(keyToTest)) {

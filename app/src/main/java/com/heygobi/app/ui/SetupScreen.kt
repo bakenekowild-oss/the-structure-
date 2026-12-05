@@ -126,7 +126,7 @@ fun SetupScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
     val lockOk = !app.secureStore.getString(SecureStore.KEY_LOCK_CREDENTIAL).isNullOrBlank()
     val emergencyOk = !app.secureStore.getString(SecureStore.KEY_EMERGENCY_NUMBER).isNullOrBlank()
     val listeningOk = WakeWordService.isRunning
-    val readyToListen = permsOk && batteryOk && a11yOk && voskOk && speakerOk && enrolled && passcodeOk
+    val readyToListen = permsOk && batteryOk && a11yOk && voskOk && speakerOk && passcodeOk
 
     if (showEnrollment) {
         EnrollmentScreen(app, onDone = { showEnrollment = false; tick++ })
@@ -235,7 +235,7 @@ fun SetupScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
             SetupStep(
                 title = "5. Voice spotter model (Required)",
                 description = "Vosk small English model (~40 MB). One-time download, " +
-                    "then fully offline. Used to hear \"The Structure\".",
+                    "then fully offline. Used to hear \"Hey Gobi\".",
                 done = voskOk,
                 actionLabel = if (voskOk) "Downloaded ✓" else "Download Vosk model",
                 onAction = {
@@ -276,9 +276,9 @@ fun SetupScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
         }
         item {
             SetupStep(
-                title = "7. Voice enrollment (Required)",
-                description = "Say \"The Structure\" 3 times so the app learns your voice. " +
-                    "Only your voice will wake it afterwards.",
+                title = "7. Voice enrollment (Optional)",
+                description = "Optional — no voice match is needed to wake. " +
+                    "Enrol only if you want your voiceprint stored for later.",
                 done = enrolled,
                 actionLabel = if (enrolled) "Enrolled ✓" else "Enroll my voice",
                 onAction = { showEnrollment = true }
@@ -370,7 +370,7 @@ fun SetupScreen(app: HeyGobiApp, modifier: Modifier = Modifier) {
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
-                        if (listeningOk) "Listening is ON — say \"The Structure\""
+                        if (listeningOk) "Listening is ON — say \"Hey Gobi\""
                         else if (readyToListen) "All required steps done — start listening"
                         else "Finish the required steps above to start listening",
                         style = MaterialTheme.typography.titleMedium
@@ -428,6 +428,7 @@ private val REQUIRED_PERMISSIONS: Array<String> = arrayOf(
     Manifest.permission.READ_CONTACTS,
     Manifest.permission.CALL_PHONE,
     Manifest.permission.SEND_SMS,
+    Manifest.permission.CAMERA,
     Manifest.permission.ACCESS_FINE_LOCATION
 ).let {
     if (Build.VERSION.SDK_INT >= 33) it + Manifest.permission.POST_NOTIFICATIONS else it
@@ -518,6 +519,17 @@ private fun SetupStep(
     }
 }
 
+/** Live mic level 0..1 from raw PCM (RMS; speech is typically 0.01–0.3). */
+private fun rmsLevel(samples: ShortArray, length: Int): Float {
+    if (length <= 0) return 0f
+    var sum = 0.0
+    for (i in 0 until length) {
+        val v = samples[i] / 32768.0
+        sum += v * v
+    }
+    return (kotlin.math.sqrt(sum / length) / 0.25).coerceIn(0.0, 1.0).toFloat()
+}
+
 // ------------------------------------------------------------------
 // Enrollment screen
 // ------------------------------------------------------------------
@@ -527,6 +539,7 @@ private fun EnrollmentScreen(app: HeyGobiApp, onDone: () -> Unit) {
     var phase by remember { mutableStateOf(0) } // 0 = intro, 1..3 = recording, 4 = result
     var quality by remember { mutableStateOf<Float?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var micLevel by remember { mutableStateOf(0f) } // live mic level 0..1 while recording
     val scope = rememberCoroutineScope()
 
     Column(
@@ -555,8 +568,8 @@ private fun EnrollmentScreen(app: HeyGobiApp, onDone: () -> Unit) {
             )
         }
         Text(
-            "Say \"The Structure\" clearly, 3 times. Hold the phone normally, " +
-            "in a quiet room. This is what keeps anyone else's voice out.",
+            "Say \"Hey Gobi\" clearly, 3 times. Hold the phone normally, " +
+            "in a quiet room. The mic meter below moves live as you speak.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -572,7 +585,9 @@ private fun EnrollmentScreen(app: HeyGobiApp, onDone: () -> Unit) {
                         val enrollment = VoiceEnrollment(capture, app.speakerVerifier)
                         val samples = mutableListOf<ShortArray>()
                         try {
-                            capture.start { _, _ -> }
+                            capture.start { samples, length ->
+                                micLevel = rmsLevel(samples, length)
+                            }
                             for (i in 1..3) {
                                 phase = i
                                 samples.add(enrollment.recordOneSample())
@@ -588,18 +603,19 @@ private fun EnrollmentScreen(app: HeyGobiApp, onDone: () -> Unit) {
                         }
                         phase = 4
                     }
-                }) { Text("Start — say \"The Structure\" 3 times") }
+                }) { Text("Start — say \"Hey Gobi\" 3 times") }
                 OutlinedButton(onClick = onDone, shape = RoundedCornerShape(16.dp)) { Text("Back") }
             }
             in 1..3 -> {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                Text("Listening… say \"The Structure\" (sample $phase of 3)")
+                Text("Listening… say \"Hey Gobi\" (sample $phase of 3)")
+                Text("Mic level: ${(micLevel * 100).toInt()}% — speak and watch it move")
             }
             4 -> {
                 if (quality != null) {
                     Text(
                         "Voice enrolled! Quality ${(quality!! * 100).toInt()}% — " +
-                        "only your voice will wake The Structure now.",
+                        "stored for later. The wake word works for anyone; no voice match is needed.",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Button(onClick = {

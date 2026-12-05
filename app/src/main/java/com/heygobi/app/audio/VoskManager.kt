@@ -22,21 +22,21 @@ import java.util.zip.ZipInputStream
  *
  * Wake-word detection runs in grammar mode: the recognizer only listens
  * for the wake phrase (plus [unk] for everything else). That is the fast,
- * low-false-alarm path. The wake phrase is "The Structure", but "the" is
- * a weak, often mumbled word — Vosk frequently drops it or hears it as
- * "da" / "de" — so the grammar includes "da structure" and the bare word
- * "structure" as well, and the matcher below accepts the common
- * recognition variants ("de structure", "a structure", "the structer",
- * "the structures"). Full listening is the recommended mode for the same
- * reason: the recognizer then hears everything and the app looks for the
- * phrase in the partial results. Both modes are real Vosk recognition;
- * neither is faked.
+ * low-false-alarm path. The wake phrase is "Hey Gobi" — a made-up phrase,
+ * so false wakes are rare. Vosk sometimes hears "gobi" as "goby", so the
+ * grammar and the matcher accept that too, and "The Structure" (the app's
+ * name) still wakes it as an alias, with its usual variants ("da
+ * structure", "de structure", "a structure", "the structer", "the
+ * structures", the bare word "structure"). Full listening is the
+ * recommended mode: the recognizer then hears everything and the app
+ * looks for the phrase in the partial results. Both modes are real Vosk
+ * recognition; neither is faked.
  *
  * Trade-off, stated plainly: "structure" is a common English word, so
  * the phone may wake on other speech too (TV, someone talking about a
  * structure). The voiceprint check and the passcode gate still protect
  * the phone — a false wake alone does nothing — but expect more false
- * wakes than with a made-up word.
+ * wakes from the "structure" alias than from "hey gobi" itself.
  *
  * NOTE on Telugu: a small Telugu Vosk model exists, but its published word
  * error rate is ~88% — effectively unusable. So speech input is English /
@@ -52,25 +52,31 @@ class VoskManager(private val context: Context) {
 
         /**
          * Grammar-mode wake phrases. [unk] is required or the search stalls.
-         * "the structure" is the phrase as spoken; "da structure" covers
-         * the common reduction of "the" to "da"; "structure" covers Vosk
-         * dropping the weak word "the" entirely. All three are ordinary
-         * dictionary words, so the grammar stays valid.
+         * "hey gobi" is the wake phrase as spoken; "hey goby" covers Vosk
+         * hearing "gobi" as "goby". "the structure" / "da structure" /
+         * "structure" are kept as aliases (the app's name), with the same
+         * weak-"the" coverage as before.
          */
-        const val WAKE_GRAMMAR = "[\"the structure\", \"da structure\", \"structure\", \"[unk]\"]"
+        const val WAKE_GRAMMAR = "[\"hey gobi\", \"hey goby\", \"the structure\", \"da structure\", \"structure\", \"[unk]\"]"
 
         /** The wake phrase as the user says it. */
-        const val WAKE_PHRASE = "the structure"
+        const val WAKE_PHRASE = "hey gobi"
 
         /**
-         * Other ways Vosk commonly hears the wake phrase. "the" is weak
-         * and often reduced ("da", "de", "a") or dropped; "structure" is
-         * sometimes heard as "structer" or pluralised. The bare word
-         * "structure" is included on purpose — Vosk drops "the" often —
-         * which is also why false wakes are more likely than with a
-         * made-up word (see the class note above).
+         * Other ways Vosk commonly hears the wake phrase. "gobi" is
+         * sometimes heard as "goby"; "hey" is sometimes reduced to "he"
+         * or "a". For the "structure" alias, "the" is weak and often
+         * reduced ("da", "de", "a") or dropped; "structure" is sometimes
+         * heard as "structer" or pluralised. The bare word "structure"
+         * is included on purpose — Vosk drops "the" often — which is
+         * also why false wakes are more likely from that alias than
+         * from "hey gobi" (see the class note above).
          */
         val WAKE_ALIASES = listOf(
+            "hey gobi",
+            "hey goby",
+            "he gobi",
+            "a gobi",
             "da structure",
             "de structure",
             "a structure",

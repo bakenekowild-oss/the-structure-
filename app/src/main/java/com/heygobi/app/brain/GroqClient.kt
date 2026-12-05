@@ -3,6 +3,7 @@ package com.heygobi.app.brain
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.heygobi.app.BuildConfig
 import com.heygobi.app.security.SecureStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,10 @@ import java.net.URL
  *
  * The key is the user's own free key from console.groq.com. It is stored
  * encrypted in SecureStore, never logged, and sent only to api.groq.com
- * in the Authorization header. No key is ever hardcoded here.
+ * in the Authorization header. No key is ever hardcoded in the repo:
+ * the optional built-in default comes from BuildConfig, injected at
+ * build time from the GROQ_API_KEY GitHub Secret — the saved key in
+ * Settings always wins over it.
  *
  * Plain HttpURLConnection + org.json — the same stack the rest of the
  * app already uses for network calls. No new dependency.
@@ -56,10 +60,22 @@ class GroqClient(private val context: Context, private val secureStore: SecureSt
     /** One HTTP attempt: the reply text (null on failure) and the HTTP code (-1 = no response). */
     private data class Attempt(val text: String?, val httpCode: Int)
 
-    fun hasKey(): Boolean = savedKey() != null
+    fun hasKey(): Boolean = effectiveKey() != null
 
     fun savedKey(): String? =
         secureStore.getString(SecureStore.KEY_GROQ_API_KEY)?.takeIf { it.isNotBlank() }
+
+    /**
+     * The key actually used: the key saved in Settings first, else the
+     * built-in default baked into this build (CI secret, patch 5).
+     * The built-in key is never in the repo.
+     */
+    fun effectiveKey(): String? =
+        savedKey() ?: BuildConfig.GROQ_API_KEY.takeIf { it.isNotBlank() }
+
+    /** True when the app runs on the built-in key (no key saved in Settings). */
+    fun hasBuiltInKey(): Boolean =
+        savedKey() == null && BuildConfig.GROQ_API_KEY.isNotBlank()
 
     fun saveKey(key: String) {
         val clean = key.trim()
@@ -80,7 +96,7 @@ class GroqClient(private val context: Context, private val secureStore: SecureSt
      * timeout, 429, bad response. The caller falls back to the next brain.
      */
     suspend fun chat(messages: List<ChatRepository.Message>): String? {
-        val key = savedKey() ?: return null
+        val key = effectiveKey() ?: return null
         if (!isOnline()) return null
         val first = postOnce(key, messages, MODEL)
         if (first.text != null) return first.text

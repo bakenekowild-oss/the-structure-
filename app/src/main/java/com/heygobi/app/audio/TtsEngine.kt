@@ -65,8 +65,9 @@ class TtsEngine(context: Context) {
                     engine.language = Locale.getDefault()
                 }
             }
-            engine.setSpeechRate(1.0f)
-            engine.setPitch(1.05f)
+            // Gobi voice — deep + fast (2026-12-06): pitch down, rate up.
+            engine.setSpeechRate(1.25f)
+            engine.setPitch(0.75f)
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     _speaking.value = true

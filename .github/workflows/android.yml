@@ -40,6 +40,12 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build debug APK
+        env:
+          # Built-in Groq key (patch 5): the secret is injected into the
+          # APK at build time only. It never appears in the repo. If the
+          # secret is not set, the build still works — the app then uses
+          # the key saved in Settings.
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: ./gradlew assembleDebug --stacktrace
 
       # --- Verification: fail the build if anything is missing ---

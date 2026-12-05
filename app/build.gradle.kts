@@ -20,6 +20,12 @@ android {
         versionCode = 14
         versionName = "2.0.0"
 
+        // Built-in Groq key (patch 5): injected at CI build time from the
+        // GROQ_API_KEY GitHub Secret. Empty when the secret is not set —
+        // then the app falls back to the key saved in Settings. The key
+        // NEVER appears in this repo.
+        buildConfigField("String", "GROQ_API_KEY", "\"${System.getenv("GROQ_API_KEY") ?: ""}\"")
+
         // arm64 only: the target phone is arm64-v8a, and llama.cpp is built
         // for that ABI only. This keeps the APK smaller and the CI build fast.
         ndk {
@@ -75,6 +81,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 
